@@ -1,0 +1,43 @@
+{
+  "name": "@local/dsh-plugin-workspace-model",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bind a default provider, model, and reasoning effort to a workspace so new sessions in it start on that model.",
+  "engines": {
+    "dsh": "^0.2.2-rc.1"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}
