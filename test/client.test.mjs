@@ -142,12 +142,55 @@ test('a catalog load failure shows an error and disables Save', async () => {
   await act(async () => env.root.unmount())
 })
 
-test('Escape closes the dialog', async () => {
+test('Escape closes the dialog from inside it', async () => {
   const env = await mount({ state: ready })
   const [item] = await env.menu.resolve({ path: '/work/a' })
   await act(async () => item.run())
   await flush()
   await act(async () => env.container.querySelector('[role=dialog]').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   assert.equal(env.container.querySelector('[role=dialog]'), null)
+  await act(async () => env.root.unmount())
+})
+test('the menu entry still appears when the label lookup hangs', async () => {
+  const env = await mount({ state: ready })
+  globalThis.fetch = (url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))
+  const started = Date.now()
+  const [item] = await env.menu.resolve({ path: '/work/a' }, new AbortController().signal)
+  assert.equal(item.label, 'Workspace model')
+  assert.ok(Date.now() - started < 900, 'must answer before the host drops the entry at 1000 ms')
+  await act(async () => env.root.unmount())
+})
+
+test('a binding whose model left the catalog shows "follow default" and a warning', async () => {
+  const env = await mount({ state: { ...ready, binding: { provider: 'gone', model: 'zzz' } } })
+  const [item] = await env.menu.resolve({ path: '/work/a' })
+  await act(async () => item.run())
+  await flush()
+  assert.equal(selects(env.container)[0].value, '')
+  assert.match(env.container.textContent, /gone\/zzz/)
+  await act(async () => env.root.unmount())
+})
+
+test('an inherited binding is explained', async () => {
+  const env = await mount({ state: { ...ready, inherited: { path: '/work/root', provider: 'p2', model: 'm3' } } })
+  const [item] = await env.menu.resolve({ path: '/work/root/wt' })
+  await act(async () => item.run())
+  await flush()
+  assert.match(env.container.textContent, /\/work\/root/)
+  await act(async () => env.root.unmount())
+})
+
+test('Escape closes the dialog even when focus is outside it, and focus returns to the opener', async () => {
+  const env = await mount({ state: ready })
+  const opener = document.createElement('button')
+  document.body.appendChild(opener)
+  opener.focus()
+  const [item] = await env.menu.resolve({ path: '/work/a' })
+  await act(async () => item.run())
+  await flush()
+  assert.ok(env.container.querySelector('[role=dialog]'))
+  await act(async () => document.body.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  assert.equal(env.container.querySelector('[role=dialog]'), null)
+  assert.equal(document.activeElement, opener)
   await act(async () => env.root.unmount())
 })

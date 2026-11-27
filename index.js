@@ -52,6 +52,7 @@ function resolveDataDir(config) {
 function createRuntime(ctx, dataDir) {
   /** @type {Map<string, {provider: string, model: string, reasoningEffort?: string}> | null} */
   let bindings = null
+  let loadPromise = null
   let writeChain = Promise.resolve()
   const reported = new Set()
 
@@ -69,22 +70,52 @@ function createRuntime(ctx, dataDir) {
 
   const dataFile = () => join(dataDir, DATA_FILE_NAME)
 
-  async function load() {
-    if (bindings !== null) return bindings
+  /**
+   * Reads the table once; concurrent callers share the same promise.
+   * A missing file is an empty table. An unparsable file is moved aside so the
+   * next save cannot silently destroy it. Any other read failure is thrown and
+   * not cached, so a transient error never turns into an empty table.
+   */
+  function load() {
+    if (bindings !== null) return Promise.resolve(bindings)
+    loadPromise ??= readTable().then(
+      (map) => {
+        bindings ??= map
+        return bindings
+      },
+      (error) => {
+        loadPromise = null
+        throw error
+      },
+    )
+    return loadPromise
+  }
+
+  async function readTable() {
     const map = new Map()
+    let text
     try {
-      const parsed = JSON.parse(await readFile(dataFile(), 'utf8'))
-      const raw = parsed?.bindings
-      if (raw !== null && typeof raw === 'object') {
-        for (const [path, value] of Object.entries(raw)) {
-          const selection = normalizeSelection(value)
-          if (isAbsolute(path) && selection !== null) map.set(path, selection)
-        }
-      }
+      text = await readFile(dataFile(), 'utf8')
     } catch (error) {
-      if (errorCode(error) !== 'ENOENT') report('load', error)
+      if (errorCode(error) === 'ENOENT') return map
+      throw error
     }
-    bindings = map
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      const aside = dataFile() + '.corrupt-' + Date.now()
+      await rename(dataFile(), aside)
+      report('corrupt', new Error('moved unparsable bindings to ' + aside + ': ' + errorMessage(error)))
+      return map
+    }
+    const raw = parsed?.bindings
+    if (raw !== null && typeof raw === 'object') {
+      for (const [path, value] of Object.entries(raw)) {
+        const selection = normalizeSelection(value)
+        if (isAbsolute(path) && selection !== null) map.set(path, selection)
+      }
+    }
     return map
   }
 
@@ -129,9 +160,24 @@ function createRuntime(ctx, dataDir) {
     }
   }
 
+  /**
+   * `exact` is the binding stored at the workspace itself (what the dialog edits).
+   * `effective` is the nearest binding on the path or any ancestor, so git
+   * worktrees and sub-directories inherit the workspace's model.
+   */
   async function bindingFor(path) {
     const canonical = await canonicalPath(path)
-    return { canonical, selection: (await load()).get(canonical) ?? null }
+    const table = await load()
+    let effective = null
+    for (let dir = canonical; ; dir = dirname(dir)) {
+      const selection = table.get(dir)
+      if (selection !== undefined) {
+        effective = { path: dir, selection }
+        break
+      }
+      if (dirname(dir) === dir) break
+    }
+    return { canonical, exact: table.get(canonical) ?? null, effective }
   }
 
   function globalDefault() {
@@ -269,8 +315,12 @@ function createRuntime(ctx, dataDir) {
       if (!isTopLevel(session) || !isBlank(session)) return
       // A blank session reopened as a "new" one (resume) follows the workspace default too.
       if (payload.source !== 'resume' && hasExplicitRoute(agent)) return
-      const { selection } = await bindingFor(cwd)
-      if (selection !== null) agent.model.select(selection)
+      const { effective } = await bindingFor(cwd)
+      if (effective === null) return
+      // The binding may have gone stale (provider removed, model retired); the host would then fail the first request.
+      const verdict = await validate(effective.selection)
+      if (verdict.kind === 'ok' || verdict.kind === 'catalog-unavailable') agent.model.select(effective.selection)
+      else report('stale:' + effective.path, new Error('bound model is no longer available: ' + verdict.kind))
     } catch (error) {
       report('agent-created', error)
     }
@@ -286,7 +336,7 @@ function createRuntime(ctx, dataDir) {
         const cwd = agent?.session?.header?.cwd
         if (typeof cwd !== 'string' || cwd === '' || typeof agent?.model?.select !== 'function') continue
         if (!isTopLevel(agent.session) || !isBlank(agent.session)) continue
-        if ((await canonicalPath(cwd)) !== canonical) continue
+        if ((await bindingFor(cwd)).effective?.path !== canonical) continue
         agent.model.select(selection)
         applied += 1
       } catch (error) {
@@ -314,11 +364,12 @@ function createRuntime(ctx, dataDir) {
     const url = new URL(request.url)
     const path = (url.searchParams.get('path') ?? '').trim()
     if (!isAbsolute(path)) return errorResponse(400, 'invalid-path', 'path must be an absolute directory path')
-    const { canonical, selection } = await bindingFor(path)
+    const { canonical, exact, effective } = await bindingFor(path)
     return jsonResponse({
       ok: true,
       path: canonical,
-      binding: selection,
+      binding: exact,
+      inherited: exact === null && effective !== null ? { path: effective.path, ...effective.selection } : null,
       defaults: globalDefault(),
       catalog: url.searchParams.get('catalog') === '0' ? { groups: [], failures: [] } : await buildCatalog(),
     })
@@ -349,7 +400,8 @@ function createRuntime(ctx, dataDir) {
   function guard(handler) {
     return async (request) => {
       try {
-        return await handler(request)
+        const response = await handler(request)
+        return request.method === 'HEAD' ? new Response(null, { status: response.status, headers: response.headers }) : response
       } catch (error) {
         report('route', error)
         return errorResponse(500, 'internal-error', errorMessage(error))

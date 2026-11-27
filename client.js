@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
     const OVERLAY_ID = 'workspace-model'
     const ICON_KEY = 'workspace.model'
     const FOLLOW = ''
+    const LABEL_TIMEOUT_MS = 500
 
     const en = {
       'menu.set': 'Workspace model',
@@ -23,6 +24,8 @@ window.__ModuleLoader__.load({
       'dialog.loading': 'Loading models…',
       'dialog.empty': 'No models available. Add a provider in Settings → Models.',
       'dialog.failures': '{count} provider(s) could not list models.',
+      'dialog.stale': 'The saved model ({model}) is no longer available. Saving without choosing another model clears it.',
+      'dialog.inherited': 'No model is set here; sessions inherit the one set on {path}.',
       'dialog.save': 'Save',
       'dialog.saving': 'Saving…',
       'dialog.close': 'Close',
@@ -43,6 +46,8 @@ window.__ModuleLoader__.load({
       'dialog.loading': 'モデルを読み込み中…',
       'dialog.empty': '使えるモデルがない。設定の「モデル」でプロバイダーを追加する。',
       'dialog.failures': '{count}件のプロバイダーでモデル一覧を取得できなかった。',
+      'dialog.stale': '保存済みのモデル（{model}）は使えなくなっている。別のモデルを選ばずに保存すると解除される。',
+      'dialog.inherited': 'ここにはモデルを設定していない。{path}の設定を引き継ぐ。',
       'dialog.save': '保存',
       'dialog.saving': '保存中…',
       'dialog.close': '閉じる',
@@ -127,11 +132,16 @@ window.__ModuleLoader__.load({
           .then((r) => r.json())
           .then((body) => {
             if (body.ok !== true) throw new Error(body.message ?? 'bad response')
+            let stale = null
             if (body.binding !== null) {
-              setModelValue(encode(body.binding.provider, body.binding.model))
-              setEffort(body.binding.reasoningEffort ?? '')
+              if (findModel(body.catalog, body.binding.provider, body.binding.model) !== undefined) {
+                setModelValue(encode(body.binding.provider, body.binding.model))
+                setEffort(body.binding.reasoningEffort ?? '')
+              } else {
+                stale = body.binding.provider + '/' + body.binding.model // keep the select honest: it shows "follow default"
+              }
             }
-            setState({ status: 'ready', data: body, error: null })
+            setState({ status: 'ready', data: body, error: null, stale })
           })
           .catch((error) => {
             if (!controller.signal.aborted) setState({ status: 'failed', data: null, error: t('error.load') + (error?.message ? ' (' + error.message + ')' : '') })
@@ -140,8 +150,21 @@ window.__ModuleLoader__.load({
       }, [target.path])
 
       React.useEffect(() => {
+        const previous = document.activeElement
         if (panelRef.current !== null) panelRef.current.focus()
+        return () => {
+          if (previous !== null && typeof previous.focus === 'function') previous.focus()
+        }
       }, [])
+
+      // Escape closes the dialog even when focus has left it.
+      React.useEffect(() => {
+        const onKey = (e) => {
+          if (e.key === 'Escape' && !saving) store.close()
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [saving])
 
       const data = state.data
       const selected = data !== null && modelValue !== FOLLOW ? decode(modelValue) : null
@@ -204,7 +227,11 @@ window.__ModuleLoader__.load({
             ),
           )
         }
-        if (data.binding === null && data.defaults !== null) {
+        if (state.stale) body.push(h('div', { className: 'wsm-note', key: 'stale' }, t('dialog.stale', { model: state.stale })))
+        if (data.binding === null && data.inherited !== null && data.inherited !== undefined) {
+          body.push(h('div', { className: 'wsm-note', key: 'inherited' }, t('dialog.inherited', { path: data.inherited.path })))
+        }
+        if (data.binding === null && !data.inherited && data.defaults !== null) {
           const fallback = findModel(data.catalog, data.defaults.provider, data.defaults.model)
           body.push(h('div', { className: 'wsm-note', key: 'following' }, t('dialog.following', { model: fallback?.name ?? data.defaults.provider + '/' + data.defaults.model })))
         }
@@ -226,9 +253,6 @@ window.__ModuleLoader__.load({
             'aria-label': t('dialog.title'),
             tabIndex: -1,
             ref: panelRef,
-            onKeyDown: (e) => {
-              if (e.key === 'Escape' && !saving) close()
-            },
           },
           h('h2', { className: 'wsm-title' }, t('dialog.title')),
           h('div', { className: 'wsm-path', title: target.path }, target.displayTitle !== '' ? target.displayTitle + ' · ' + target.path : target.path),
@@ -272,14 +296,20 @@ window.__ModuleLoader__.load({
               resolve: async (target, signal) => {
                 if (target === null || typeof target.path !== 'string' || target.path === '') return []
                 let label = t('menu.set')
+                // The host drops a menu entry whose resolve() takes over a second, so give up on the label early.
+                const controller = new AbortController()
+                const timer = setTimeout(() => controller.abort(), LABEL_TIMEOUT_MS)
+                signal?.addEventListener('abort', () => controller.abort())
                 try {
-                  const response = await fetch(ROUTE_STATE + '?catalog=0&path=' + encodeURIComponent(target.path), { credentials: 'same-origin', signal })
+                  const response = await fetch(ROUTE_STATE + '?catalog=0&path=' + encodeURIComponent(target.path), { credentials: 'same-origin', signal: controller.signal })
                   const body = await response.json().catch(() => null)
                   if (body !== null && body.ok === true && body.binding !== null) {
                     label = t('menu.current', { model: body.binding.provider + ' · ' + body.binding.model })
                   }
                 } catch {
                   /* fall back to the plain label; the menu must still open */
+                } finally {
+                  clearTimeout(timer)
                 }
                 return [
                   {

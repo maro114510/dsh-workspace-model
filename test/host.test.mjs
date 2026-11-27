@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -26,7 +26,8 @@ async function setup({ preset } = {}) {
         model === 'm3' ? { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'low' } } : {},
     },
     agentDefaultModel: { currentSelection: () => DEFAULT },
-    workspaceRegistry: { resolveByPath: async (p) => (p.startsWith('/work/') ? { id: p, path: p.split('/').slice(0, 3).join('/') } : undefined), list: () => [] },
+    // Exact match only, like the real registry: sub-directories and worktrees are not registered.
+    workspaceRegistry: { resolveByPath: async (p) => (p === ROOT_A || p === ROOT_B ? { id: p, path: p } : undefined), list: () => [] },
     agents: { list: () => agents, turnBoundaryOf: (s) => s.boundary ?? { openTurnStartSeq: null, lastTurn: 0 } },
     connection: { fetch: { register: (route) => { routes[route.path] = route; return () => delete routes[route.path] } } },
   }
@@ -104,7 +105,7 @@ test('POST persists the binding and GET returns it', async () => {
   assert.equal(res.status, 200)
   const file = JSON.parse(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'))
   assert.deepEqual(file.bindings[ROOT_A], { provider: 'p2', model: 'm3', reasoningEffort: 'high' })
-  const state = await (await env.get('path=' + encodeURIComponent(ROOT_A + '/deep'))).json()
+  const state = await (await env.get('path=' + encodeURIComponent(ROOT_A))).json()
   assert.deepEqual(state.binding, BOUND)
   assert.deepEqual(state.defaults, DEFAULT)
   assert.equal(state.catalog.groups.length, 2)
@@ -162,7 +163,7 @@ test('saving retargets blank live sessions of the workspace only', async () => {
   assert.deepEqual(elsewhere.selected, [])
 })
 
-test('a corrupt bindings file behaves as empty and can be overwritten', async () => {
+test('a corrupt bindings file behaves as empty and saving still works', async () => {
   const env = await setup({ preset: '{oops' })
   const agent = fakeAgent(ROOT_A)
   await created(env, agent)
@@ -196,4 +197,85 @@ test('concurrent saves for different workspaces both survive', async () => {
   ])
   const file = JSON.parse(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'))
   assert.deepEqual(Object.keys(file.bindings).sort(), [ROOT_A, ROOT_B])
+})
+
+test('sub-directories and worktrees inherit the nearest bound ancestor', async () => {
+  const env = await setup()
+  await env.post({ path: ROOT_A, selection: BOUND })
+  for (const cwd of [ROOT_A + '/.agents/worktrees/feat/x', ROOT_A + '/pkg/deep']) {
+    const agent = fakeAgent(cwd)
+    await created(env, agent)
+    assert.deepEqual(agent.selected, [BOUND], cwd)
+  }
+  const sibling = fakeAgent('/work/ab')
+  await created(env, sibling)
+  assert.deepEqual(sibling.selected, [], 'a path that merely shares a string prefix must not match')
+  const state = await (await env.get('path=' + encodeURIComponent(ROOT_A + '/pkg'))).json()
+  assert.equal(state.binding, null)
+  assert.deepEqual(state.inherited, { path: ROOT_A, ...BOUND })
+})
+
+test('a binding closer to the session wins over an ancestor binding', async () => {
+  const env = await setup()
+  const near = { provider: 'p1', model: 'm2' }
+  await env.post({ path: ROOT_A, selection: BOUND })
+  await env.post({ path: ROOT_A + '/pkg', selection: near })
+  const agent = fakeAgent(ROOT_A + '/pkg/deep')
+  await created(env, agent)
+  assert.deepEqual(agent.selected, [near])
+})
+
+test('saving at a workspace retargets blank sessions of its worktrees too', async () => {
+  const env = await setup()
+  const inWorktree = fakeAgent(ROOT_A + '/.agents/worktrees/x')
+  env.agents.push(inWorktree)
+  await env.post({ path: ROOT_A, selection: BOUND })
+  assert.deepEqual(inWorktree.selected, [BOUND])
+})
+
+test('an unparsable bindings file is moved aside, never silently overwritten', async () => {
+  const env = await setup({ preset: '{"bindings": {"/work/a": ' })
+  assert.equal((await env.post({ path: ROOT_B, selection: BOUND })).status, 200)
+  const names = await readdir(env.dataDir)
+  const aside = names.find((n) => n.startsWith('bindings.json.corrupt-'))
+  assert.ok(aside, names.join(','))
+  assert.equal(await readFile(join(env.dataDir, aside), 'utf8'), '{"bindings": {"/work/a": ')
+})
+
+test('an unreadable bindings file fails the save and is left untouched', async () => {
+  const env = await setup()
+  await mkdir(join(env.dataDir, 'bindings.json'))
+  const res = await env.post({ path: ROOT_A, selection: BOUND })
+  assert.equal(res.status, 500)
+  const agent = fakeAgent(ROOT_A)
+  await created(env, agent)
+  assert.deepEqual(agent.selected, [])
+  assert.deepEqual(await readdir(join(env.dataDir, 'bindings.json')), [])
+})
+
+test('a first-load race between a read and a save keeps every binding', async () => {
+  const env = await setup({ preset: JSON.stringify({ version: 1, bindings: { [ROOT_B]: { provider: 'p1', model: 'm2' } } }) })
+  await Promise.all([env.get('path=' + encodeURIComponent(ROOT_A)), env.post({ path: ROOT_A, selection: BOUND })])
+  const state = await (await env.get('path=' + encodeURIComponent(ROOT_B) + '&catalog=0')).json()
+  assert.deepEqual(state.binding, { provider: 'p1', model: 'm2' })
+  const file = JSON.parse(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'))
+  assert.deepEqual(Object.keys(file.bindings).sort(), [ROOT_A, ROOT_B])
+})
+
+test('a stale binding is not applied, but a healthy one still is', async () => {
+  const stale = JSON.stringify({ version: 1, bindings: { [ROOT_A]: { provider: 'gone', model: 'zzz' }, [ROOT_B]: BOUND } })
+  const env = await setup({ preset: stale })
+  const a = fakeAgent(ROOT_A)
+  const b = fakeAgent(ROOT_B)
+  await created(env, a)
+  await created(env, b)
+  assert.deepEqual(a.selected, [])
+  assert.deepEqual(b.selected, [BOUND])
+})
+
+test('HEAD returns headers without a body', async () => {
+  const env = await setup()
+  const res = await env.routes['/api/dsh-plugin-workspace-model/state'].fetch(new Request('http://x/s?path=' + encodeURIComponent(ROOT_A), { method: 'HEAD' }))
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), '')
 })
