@@ -24,10 +24,11 @@ async function mount(state: object, save: { ok: boolean; body: object } = { ok: 
   const calls: { url: string; init: any }[] = []
   let menu: any
   let Overlay: any
+  const icons: Record<string, unknown> = {}
   plugin.apply({
     effect: (fn: () => unknown) => fn(),
     contextMenus: { register: (def: any) => ((menu = def), () => {}) },
-    slots: { inject: (_n: string, cb: () => void) => cb(), register: (_m: object, c: unknown) => (Overlay = c) },
+    slots: { inject: (_n: string, cb: () => void) => cb(), register: (m: any, c: unknown) => (m.name === 'contextMenu.icon' ? (icons[m.key] = c) : (Overlay = c)) },
   })
   ;(globalThis as any).fetch = async (url: string, init: any = {}) => {
     calls.push({ url, init })
@@ -47,7 +48,7 @@ async function mount(state: object, save: { ok: boolean; body: object } = { ok: 
       Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
       select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
     })
-  return { calls, container, menu, selects, button, choose, close: () => act(async () => root.unmount()) }
+  return { icons, calls, container, menu, selects, button, choose, close: () => act(async () => root.unmount()) }
 }
 
 const ready = { ok: true, binding: null, groups }
@@ -56,7 +57,9 @@ test('the workspace menu offers one entry, and only for a workspace with a path'
   const env = await mount(ready)
   assert.equal(env.menu.target, 'workspace')
   assert.deepEqual(await env.menu.resolve(null), [])
-  assert.equal((await env.menu.resolve({ path: '/work/a' }))[0].label, 'Workspace model…')
+  const [item] = await env.menu.resolve({ path: '/work/a' })
+  assert.equal(item.label, 'Workspace model…')
+  assert.equal(typeof env.icons[item.icon.key], 'function', 'the menu item points at a registered icon')
   await env.close()
 })
 
