@@ -1,0 +1,6 @@
+- insert:
+    - id: workspace-model
+      name: '@local/dsh-workspace-model'
+      config:
+        # Directory for bindings.json. Empty means $DSH_HOME/workspace-model.
+        dataDir: ''
