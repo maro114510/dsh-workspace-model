@@ -1,2 +1,43 @@
-# template
-Template for project initialize.
+# dsh-workspace-model
+
+A DeepSeek Harness plugin that binds a provider, model, and reasoning effort to a workspace. New sessions in that workspace start on it.
+
+Modelled on [lwlwilliam/dsh-plugin-bind-workspace-model](https://github.com/lwlwilliam/dsh-plugin-bind-workspace-model), cut down to the core.
+
+## Install
+
+```bash
+dsh plugin --profile web add github:maro114510/dsh-workspace-model
+```
+
+From a local checkout, pass its absolute path instead. Reload the Web GUI once afterwards.
+
+## Use
+
+Open a workspace's "..." menu, choose "Workspace model…", pick a model and optionally a reasoning effort, and save. Choose "Follow the global default" and save to remove the binding.
+
+## Behavior
+
+| Session | Result |
+|---|---|
+| New, blank, top-level | Starts on the bound model |
+| Has history, or a subagent or fork | Unchanged |
+| Created with a model other than the deployment default | Unchanged |
+| In a sub-directory or git worktree of a bound workspace | Uses the nearest bound ancestor |
+
+- Switching models inside a session does not change the binding.
+- Saving does not change sessions that are already open.
+- A binding whose model is no longer available is still applied, so the first request in that workspace fails until the binding is changed.
+
+## Storage
+
+`$DSH_HOME/workspace-model/bindings.json`, keyed by absolute path with symlinks resolved. If the file cannot be read or parsed, saving fails and the file is left untouched. The plugin's `dataDir` setting moves it.
+
+## Development
+
+```bash
+pnpm install --frozen-lockfile
+pnpm test
+```
+
+`pnpm test` compiles `src/` to `lib/` and runs the tests against a fake host and jsdom. `lib/` is committed because `dsh plugin add github:…` installs the repository as is. It needs Node.js 22.22.2 or later, 24.15.0 or later, or 26.

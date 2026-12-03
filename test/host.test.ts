@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { apply } from '../lib/index.js'
+
+const A = '/work/a'
+const B = '/work/b'
+const DEFAULT = { provider: 'p1', model: 'm1' }
+const BOUND = { provider: 'p2', model: 'm3', reasoningEffort: 'high' }
+
+async function setup(preset?: string) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'wsm-'))
+  if (preset !== undefined) await writeFile(join(dataDir, 'bindings.json'), preset)
+  const listeners: Record<string, (p: any) => Promise<void>> = {}
+  const routes: Record<string, any> = {}
+  const services: Record<string, any> = {
+    llm: {
+      listProviders: () => [{ id: 'p1', name: 'P1' }, { id: 'p2', name: 'P2' }],
+      listModels: async (id: string) => (id === 'p1' ? [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2' }] : [{ id: 'm3', name: 'M3' }]),
+      resolveModelInfo: async (_p: string, m: string) => (m === 'm3' ? { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } } : {}),
+    },
+    agentDefaultModel: { currentSelection: () => DEFAULT },
+    // Exact match only, like the real registry: sub-directories and worktrees are not registered.
+    workspaceRegistry: { resolveByPath: async (p: string) => (p === A || p === B ? { path: p } : undefined) },
+    agents: { turnBoundaryOf: (s: any) => s.boundary ?? { openTurnStartSeq: null, lastTurn: 0 } },
+    connection: { fetch: { register: (r: any) => ((routes[r.path] = r), () => {}) } },
+  }
+  const scope: any = {
+    get: (name: string) => services[name],
+    on: (name: string, fn: any) => ((listeners[name] = fn), () => {}),
+    effect: (fn: () => unknown) => fn(),
+    inject: (_deps: string[], cb: (c: any) => void) => cb(scope),
+  }
+  apply(scope, { dataDir })
+  const call = (path: string, init?: RequestInit) => routes[path.split('?')[0]].fetch(new Request('http://x' + path, init))
+  return {
+    dataDir,
+    state: (path: string) => call('/api/dsh-workspace-model/state?path=' + encodeURIComponent(path)).then((r: Response) => r.json()),
+    save: (body: unknown) => call('/api/dsh-workspace-model/binding', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }) as Promise<Response>,
+    create: (cwd: string, extra: { header?: object; boundary?: object; current?: object } = {}) => {
+      const selected: unknown[] = []
+      const agent = { session: { header: { cwd, ...extra.header }, boundary: extra.boundary }, model: { current: () => extra.current, select: (s: unknown) => selected.push(s) } }
+      return listeners['agent/created']({ agent }).then(() => selected)
+    },
+  }
+}
+
+test('a blank top-level session in a bound workspace starts on the bound model', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A), [BOUND])
+})
+
+test('other workspaces and unbound workspaces are left alone', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(B), [])
+  assert.deepEqual(await env.create('/work/ab'), [], 'a shared string prefix is not an ancestor')
+})
+
+test('sessions with history, subagents, and forks are not touched', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A, { boundary: { openTurnStartSeq: null, lastTurn: 2 } }), [])
+  assert.deepEqual(await env.create(A, { boundary: { openTurnStartSeq: 5, lastTurn: 0 } }), [])
+  for (const header of [{ origin: 'subagent' }, { parentSession: 's0' }, { isSeeded: true }]) {
+    assert.deepEqual(await env.create(A, { header }), [], JSON.stringify(header))
+  }
+})
+
+test('a model the creator chose explicitly is kept; the deployment default is not explicit', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A, { current: { provider: 'p1', model: 'm2' } }), [])
+  assert.deepEqual(await env.create(A, { current: DEFAULT }), [BOUND])
+})
+
+test('sub-directories and worktrees inherit the nearest bound ancestor', async () => {
+  const env = await setup()
+  const near = { provider: 'p1', model: 'm2' }
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A + '/.agents/worktrees/x'), [BOUND])
+  await env.save({ path: A + '/pkg', selection: near })
+  assert.deepEqual(await env.create(A + '/pkg/deep'), [near])
+  assert.deepEqual(await env.create(A + '/other'), [BOUND])
+})
+
+test('a saved binding is persisted, reported by state, and reloaded by a new instance', async () => {
+  const env = await setup()
+  assert.equal((await env.save({ path: A, selection: BOUND })).status, 200)
+  const state = await env.state(A)
+  assert.deepEqual(state.binding, BOUND)
+  assert.deepEqual(state.groups.map((g: any) => g.id), ['p1', 'p2'])
+  assert.deepEqual(state.groups[1].models[0].efforts.map((e: any) => e.id), ['low', 'high'])
+  const again = await setup(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'))
+  assert.deepEqual(await again.create(A), [BOUND])
+})
+
+test('saving null clears the binding', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  assert.equal((await env.save({ path: A, selection: null })).status, 200)
+  assert.deepEqual(await env.create(A), [])
+})
+
+test('invalid paths, bodies, and selections are rejected with 400', async () => {
+  const env = await setup()
+  assert.equal((await env.save({ path: 'rel', selection: BOUND })).status, 400)
+  assert.equal((await env.save('not json')).status, 400)
+  const cases: [object, string][] = [
+    [{ provider: 'nope', model: 'm1' }, 'model-unavailable'],
+    [{ provider: 'p1', model: 'zzz' }, 'model-unavailable'],
+    [{ provider: 'p1', model: 'm1', reasoningEffort: 'high' }, 'effort-unavailable'],
+    [{ provider: 'p2', model: 'm3', reasoningEffort: 'ultra' }, 'effort-unavailable'],
+    [{ provider: 'p1' }, 'model-unavailable'],
+  ]
+  for (const [selection, error] of cases) {
+    const res = await env.save({ path: A, selection })
+    assert.equal(res.status, 400, error)
+    assert.equal((await res.json()).error, error)
+  }
+})
+
+test('an unparsable bindings file fails the save and is left untouched', async () => {
+  const env = await setup('{"bindings": {"/work/a": ')
+  assert.equal((await env.save({ path: A, selection: BOUND })).status, 500)
+  assert.equal(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'), '{"bindings": {"/work/a": ')
+  assert.deepEqual(await env.create(A), [])
+  assert.deepEqual((await readdir(env.dataDir)).sort(), ['bindings.json'])
+})
+
+test('concurrent first-load and saves keep every binding', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [B]: { provider: 'p1', model: 'm2' } } })
+  const env = await setup(preset)
+  await Promise.all([env.state(A), env.save({ path: A, selection: BOUND }), env.save({ path: '/work/c', selection: DEFAULT })])
+  const file = JSON.parse(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'))
+  assert.deepEqual(Object.keys(file.bindings).sort(), [A, B, '/work/c'])
+})
+
+test('a symlinked path and its real path share one binding', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'wsm-link-'))
+  await mkdir(join(base, 'real'))
+  await symlink(join(base, 'real'), join(base, 'link'))
+  const env = await setup()
+  await env.save({ path: join(base, 'link'), selection: BOUND })
+  assert.deepEqual(await env.create(await realpath(join(base, 'real'))), [BOUND])
+})
+
