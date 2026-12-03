@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace model",
+    "description": "Binds a provider, model, and reasoning effort to each workspace so new sessions created in it start on that model."
+  }
+}

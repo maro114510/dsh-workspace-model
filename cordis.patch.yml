@@ -1,0 +1,7 @@
+# Plugin row for this bundle. `config` is optional.
+- insert:
+    - id: workspace-model
+      name: '@local/dsh-plugin-workspace-model'
+      config:
+        # Directory for bindings.json. Empty means $DSH_HOME/workspace-model.
+        dataDir: ''
