@@ -1,1 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" stroke="#4f6bed" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 18a4 4 0 0 1 4-4h14l5 6h21a4 4 0 0 1 4 4v24a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4z"/><circle cx="32" cy="38" r="6"/><path d="M32 28v4M32 44v4M22 38h4M38 38h4"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7c8cff"/>
+      <stop offset="1" stop-color="#b66bff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <path d="M12 22a4 4 0 0 1 4-4h10l4 5h18a4 4 0 0 1 4 4v19a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4z" fill="#fff"/>
+  <circle cx="26" cy="37" r="2.2" fill="#4a4f7a"/>
+  <circle cx="38" cy="37" r="2.2" fill="#4a4f7a"/>
+  <path d="M28 42.5q4 3.5 8 0" fill="none" stroke="#4a4f7a" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M50 8l1.8 4.6 4.6 1.8-4.6 1.8L50 20.8l-1.8-4.6-4.6-1.8 4.6-1.8z" fill="#ffe27a"/>
+</svg>
