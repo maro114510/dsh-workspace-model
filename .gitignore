@@ -10,12 +10,12 @@
 # *.json
 
 
+### Node ###
+node_modules/
+
 ### macOS ###
 # General
 .DS_Store
 
 
 # End Of Ignore
-
-### Node ###
-node_modules/

@@ -32,7 +32,13 @@ DeepSeek Harnessのワークスペースごとに、プロバイダー、モデ�
 ## インストール
 
 ```bash
-dsh plugin --profile web add /abs/path/to/plugins/dsh-plugin-workspace-model
+dsh plugin --profile web add github:maro114510/dsh-workspace-model
+```
+
+手元のチェックアウトを入れる場合は、リポジトリのルートの絶対パスを渡す。
+
+```bash
+dsh plugin --profile web add /abs/path/to/dsh-workspace-model
 ```
 
 ホスト側はそのまま読み込まれ、ブラウザ側は再読み込み後に有効になる。
@@ -50,7 +56,6 @@ dsh plugin --profile web add /abs/path/to/plugins/dsh-plugin-workspace-model
 - スケジュール実行など、モデルを明示せずに作られるセッションにも割り当てが適用される。
 - 同じ`DSH_HOME`を複数のDSHプロセスで共有すると、保存が互いに上書きされることがある。
 - 存在しなくなったワークスペースの割り当ては自動では消えない。
-
 - 候補は現在読み込まれているプロバイダーのモデル一覧で、認証情報の有無は見ない。
 - ホストのローカルディスク上の小さなJSONファイル1つで、複数ホスト間の同期はない。
 - ワークスペースのディレクトリを移動すると、割り当ては新しいパスに引き継がれない。
@@ -58,8 +63,18 @@ dsh plugin --profile web add /abs/path/to/plugins/dsh-plugin-workspace-model
 ## 開発
 
 ```bash
-npm install
+npm ci
 npm test
 ```
 
-テストは偽のホストとjsdomで動き、実際のHarnessを必要としない。
+テストは偽のホストとjsdomで動き、実際のHarnessを必要としない。jsdomの要件により、Node.jsは22.22.2以上、24.15.0以上、または26以上が必要になる。
+
+## 構成
+
+| ファイル | 役割 |
+|---|---|
+| `index.js` | ホスト側。割り当ての保存、モデル候補の提供、新しいセッションへの適用 |
+| `client.js` | ブラウザ側。ワークスペースのメニュー項目と設定画面 |
+| `cordis.patch.yml` | ホスト側とブラウザ側を読み込ませるパッチ |
+| `locale/*.json` | プラグイン管理画面の表示名と説明 |
+| `test/` | 偽のホストとjsdomによるテスト |
