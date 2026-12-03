@@ -36,8 +36,8 @@ Open a workspace's "..." menu, choose "Workspace model…", pick a model and opt
 ## Development
 
 ```bash
-npm ci
-npm test
+pnpm install --frozen-lockfile
+pnpm test
 ```
 
-`npm test` compiles `src/` to `lib/` and runs the tests against a fake host and jsdom. `lib/` is committed because `dsh plugin add github:…` installs the repository as is. It needs Node.js 22.22.2 or later, 24.15.0 or later, or 26.
+`pnpm test` compiles `src/` to `lib/` and runs the tests against a fake host and jsdom. `lib/` is committed because `dsh plugin add github:…` installs the repository as is. It needs Node.js 22.22.2 or later, 24.15.0 or later, or 26.

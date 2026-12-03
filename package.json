@@ -2,6 +2,7 @@
   "name": "@local/dsh-workspace-model",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@12.17.0",
   "type": "module",
   "description": "Start new DeepSeek Harness sessions in a workspace on a model bound to that workspace.",
   "engines": {
