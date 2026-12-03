@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 export interface Selection { provider: string; model: string; reasoningEffort?: string }
 type Table = Record<string, Selection>
 
-const ID = '@local/dsh-workspace-model'
+const ID = 'dsh-workspace-model'
 const STATE = '/api/dsh-workspace-model/state'
 const BINDING = '/api/dsh-workspace-model/binding'
 

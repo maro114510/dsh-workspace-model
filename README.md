@@ -1,5 +1,8 @@
 # dsh-workspace-model
 
+[![CI](https://github.com/maro114510/dsh-workspace-model/actions/workflows/ci.yml/badge.svg)](https://github.com/maro114510/dsh-workspace-model/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A DeepSeek Harness plugin that binds a provider, model, and reasoning effort to a workspace. New sessions in that workspace start on it.
 
 Modelled on [lwlwilliam/dsh-plugin-bind-workspace-model](https://github.com/lwlwilliam/dsh-plugin-bind-workspace-model), cut down to the core.
@@ -41,3 +44,6 @@ pnpm test
 ```
 
 `pnpm test` compiles `src/` to `lib/` and runs the tests against a fake host and jsdom. `lib/` is committed because `dsh plugin add github:…` installs the repository as is. It needs Node.js 22.22.2 or later, 24.15.0 or later, or 26.
+## License
+
+[MIT](LICENSE)

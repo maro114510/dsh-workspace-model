@@ -8,7 +8,7 @@ type Binding = { provider: string; model: string; reasoningEffort?: string }
 type State = { ok: boolean; message?: string; binding: Binding | null; groups: Group[] }
 
 ;(window as any).__ModuleLoader__.load({
-  id: '@local/dsh-workspace-model',
+  id: 'dsh-workspace-model',
   factory(require: (id: string) => any) {
     const React = require('react')
     const h = React.createElement
