@@ -18,6 +18,7 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
       '.wsm-mask{position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1)}',
       '.wsm-dialog{position:relative;display:flex;flex-direction:column;gap:12px;width:min(420px,calc(100% - 48px));padding:20px 24px;border-radius:var(--dsw-radius-panel);background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary)}',
       '.wsm-dialog h2{margin:0;font-size:16px;font-weight:500}',
+      '.wsm-note{font-size:12px;line-height:16px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}',
       '.wsm-dialog label{display:flex;flex-direction:column;gap:4px;font-size:12px}',
       '.wsm-dialog select{height:32px;padding:0 8px;font:inherit;color:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md)}',
       '.wsm-error{color:var(--dsw-alias-state-error-primary);font-size:12px}',
