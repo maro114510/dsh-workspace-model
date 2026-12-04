@@ -91,7 +91,9 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
       if (dirname(d) === d) return null
     }
   }
-  const find = async (path: string): Promise<Selection | null> => nearest(await load(), await canonical(path))
+  async function find(path: string): Promise<Selection | null> {
+    return nearest(await load(), await canonical(path))
+  }
 
   /** DSH reuses an open blank session as the next conversation without announcing it again, so a saved binding has to reach it here. */
   async function retarget(before: Table, after: Table) {
