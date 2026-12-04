@@ -229,6 +229,24 @@ test('after the set of providers changes, the next state request lists the provi
   assert.deepEqual(asked, ['p1', 'p2', 'p1', 'p2'])
 })
 
+test('a reused list is kept for 10 minutes and listed again after that', async () => {
+  const env = await setup()
+  const asked = countListings(env)
+  const tenMinutes = 10 * 60_000
+  mock.timers.enable({ apis: ['Date'], now: 0 })
+  try {
+    await env.state(A)
+    mock.timers.tick(tenMinutes - 1)
+    await env.state(A)
+    assert.deepEqual(asked, ['p1', 'p2'], 'still reused just before 10 minutes')
+    mock.timers.tick(1)
+    await env.state(A)
+    assert.deepEqual(asked, ['p1', 'p2', 'p1', 'p2'])
+  } finally {
+    mock.timers.reset()
+  }
+})
+
 test('a save that follows an open does not list the providers again', async () => {
   const env = await setup()
   const asked = countListings(env)
