@@ -94,11 +94,12 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   }
 
   /** DSH reuses an open blank session as the next conversation without announcing it again, so a saved binding has to reach it here. */
-  async function retarget(where: string, selection: Selection | null) {
+  async function retarget(where: string, selection: Selection | null, previous: Selection | null) {
     for (const agent of ctx.get('agents')?.list?.() ?? []) {
       const cwd = agent.session?.header?.cwd
       if (!isTopLevel(agent.session) || !isBlank(agent.session)) continue
-      if (!same(selectionOf(agent.model.current?.()), selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.()))) continue
+      const current = selectionOf(agent.model.current?.())
+      if (!same(current, selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())) && !same(current, previous)) continue
       if (selection && typeof cwd === 'string' && (await canonical(cwd)).startsWith(where)) agent.model.select(selection)
     }
   }
@@ -183,8 +184,9 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
           if (selection.reasoningEffort && !model.efforts.some((e: any) => e.id === selection.reasoningEffort)) return fail(400, 'effort-unavailable')
         }
         const where = await canonical(body.path)
+        const previous = await find(where)
         await save(where, selection)
-        await retarget(where, selection)
+        await retarget(where, selection, previous)
         return json({ ok: true, path: where, binding: selection })
       },
     ],
