@@ -98,6 +98,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     for (const agent of ctx.get('agents')?.list?.() ?? []) {
       const cwd = agent.session?.header?.cwd
       if (!isTopLevel(agent.session) || !isBlank(agent.session)) continue
+      if (!same(selectionOf(agent.model.current?.()), selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.()))) continue
       if (selection && typeof cwd === 'string' && (await canonical(cwd)).startsWith(where)) agent.model.select(selection)
     }
   }
