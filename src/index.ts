@@ -97,6 +97,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   async function retarget(where: string, selection: Selection | null) {
     for (const agent of ctx.get('agents')?.list?.() ?? []) {
       const cwd = agent.session?.header?.cwd
+      if (!isTopLevel(agent.session) || !isBlank(agent.session)) continue
       if (selection && typeof cwd === 'string' && (await canonical(cwd)).startsWith(where)) agent.model.select(selection)
     }
   }
