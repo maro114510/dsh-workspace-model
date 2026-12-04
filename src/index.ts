@@ -95,12 +95,14 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
 
   /** DSH reuses an open blank session as the next conversation without announcing it again, so a saved binding has to reach it here. */
   async function retarget(where: string, selection: Selection | null, previous: Selection | null) {
+    const fallback = selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
+    const target = selection ?? fallback
     for (const agent of ctx.get('agents')?.list?.() ?? []) {
       const cwd = agent.session?.header?.cwd
       if (!isTopLevel(agent.session) || !isBlank(agent.session)) continue
       const current = selectionOf(agent.model.current?.())
-      if (!same(current, selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())) && !same(current, previous)) continue
-      if (selection && typeof cwd === 'string' && (await canonical(cwd)).startsWith(where)) agent.model.select(selection)
+      if (!target || same(current, target) || (!same(current, fallback) && !same(current, previous))) continue
+      if (typeof cwd === 'string' && (await canonical(cwd)).startsWith(where)) agent.model.select(target)
     }
   }
 
