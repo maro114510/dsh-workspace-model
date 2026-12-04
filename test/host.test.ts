@@ -216,3 +216,12 @@ test('saving a binding keeps a model picked in a blank session', async () => {
   await env.save({ path: A, selection: BOUND })
   assert.deepEqual([picked.selected, following.selected], [[], [BOUND]])
 })
+
+test('rebinding moves a blank session that holds the old binding to the new one', async () => {
+  const env = await setup()
+  const next = { provider: 'p1', model: 'm2' }
+  await env.save({ path: A, selection: BOUND })
+  const holding = env.open(A, { current: BOUND })
+  await env.save({ path: A, selection: next })
+  assert.deepEqual(holding.selected, [next])
+})
