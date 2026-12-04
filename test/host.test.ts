@@ -247,6 +247,50 @@ test('a reused list is kept for 10 minutes and listed again after that', async (
   }
 })
 
+test('a provider that returned no models or failed is listed again on the next request, while the healthy one is not', async () => {
+  const env = await setup()
+  const answers: (() => Promise<any[]>)[] = [async () => [], async () => Promise.reject(new Error('down')), async () => [{ id: 'm1', name: 'M1' }]]
+  const asked: string[] = []
+  env.services.llm.listModels = (id: string) => (asked.push(id), id === 'p1' ? answers.shift()!() : Promise.resolve([{ id: 'm3', name: 'M3' }]))
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    await env.state(A)
+    await env.state(A)
+    const third = await env.state(A)
+    assert.deepEqual(asked, ['p1', 'p2', 'p1', 'p1'])
+    assert.deepEqual(third.groups.map((g: any) => g.id), ['p1', 'p2'])
+  } finally {
+    warn.mock.restore()
+  }
+})
+
+test('a provider that timed out is listed again on the next request', async () => {
+  const env = await setup()
+  let hangs = true
+  const asked: string[] = []
+  env.services.llm.listModels = (id: string) => {
+    asked.push(id)
+    if (id === 'p1' && hangs) return (hangs = false), new Promise(() => {})
+    return Promise.resolve([{ id: 'm' + id, name: id }])
+  }
+  const warn = mock.method(console, 'warn', () => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const pending = env.state(A).finally(() => (settled = true))
+    for (let i = 0; i < 200 && !settled; i++) {
+      await new Promise((r) => setImmediate(r))
+      mock.timers.tick(10_000)
+    }
+    assert.deepEqual((await pending).groups.map((g: any) => g.id), ['p2'])
+    assert.deepEqual((await env.state(A)).groups.map((g: any) => g.id), ['p1', 'p2'])
+    assert.deepEqual(asked, ['p1', 'p2', 'p1'])
+  } finally {
+    mock.timers.reset()
+    warn.mock.restore()
+  }
+})
+
 test('a save that follows an open does not list the providers again', async () => {
   const env = await setup()
   const asked = countListings(env)
