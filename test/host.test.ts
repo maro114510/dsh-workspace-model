@@ -220,6 +220,15 @@ test('state requests that arrive while the list is being built share that build'
   assert.deepEqual(asked, ['p1', 'p2'])
 })
 
+test('after the set of providers changes, the next state request lists the providers again', async () => {
+  const env = await setup()
+  const asked = countListings(env)
+  await env.state(A)
+  await env.emit('llm/adapters-updated')
+  await env.state(A)
+  assert.deepEqual(asked, ['p1', 'p2', 'p1', 'p2'])
+})
+
 test('a save that follows an open does not list the providers again', async () => {
   const env = await setup()
   const asked = countListings(env)
