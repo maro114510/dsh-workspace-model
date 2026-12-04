@@ -15,6 +15,7 @@ async function setup(preset?: string) {
   if (preset !== undefined) await writeFile(join(dataDir, 'bindings.json'), preset)
   const listeners: Record<string, (p: any) => Promise<void>> = {}
   const routes: Record<string, any> = {}
+  const live: any[] = []
   const services: Record<string, any> = {
     llm: {
       listProviders: () => [{ id: 'p1', name: 'P1' }, { id: 'p2', name: 'P2' }],
@@ -24,7 +25,7 @@ async function setup(preset?: string) {
     agentDefaultModel: { currentSelection: () => DEFAULT },
     // Exact match only, like the real registry: sub-directories and worktrees are not registered.
     workspaceRegistry: { resolveByPath: async (p: string) => (p === A || p === B ? { path: p } : undefined) },
-    agents: { turnBoundaryOf: (s: any) => s.boundary ?? { openTurnStartSeq: null, lastTurn: 0 } },
+    agents: { turnBoundaryOf: (s: any) => s.boundary ?? { openTurnStartSeq: null, lastTurn: 0 }, list: () => live },
     connection: { fetch: { register: (r: any) => ((routes[r.path] = r), () => {}) } },
   }
   const scope: any = {
@@ -40,6 +41,18 @@ async function setup(preset?: string) {
     dataDir,
     state: (path: string) => call('/api/dsh-workspace-model/state?path=' + encodeURIComponent(path)).then((r: Response) => r.json()),
     save: (body: unknown) => call('/api/dsh-workspace-model/binding', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }) as Promise<Response>,
+    /** An already-announced session: it reports the model it holds, the deployment default until one is selected. */
+    open: (cwd: string, extra: { header?: object; boundary?: object; current?: object } = {}) => {
+      let recorded: unknown
+      const selected: unknown[] = []
+      const agent = {
+        selected,
+        session: { header: { cwd, ...extra.header }, boundary: extra.boundary },
+        model: { current: () => recorded ?? extra.current ?? DEFAULT, select: (s: unknown) => (selected.push(s), (recorded = s)) },
+      }
+      live.push(agent)
+      return agent
+    },
     create: (cwd: string, extra: { header?: object; boundary?: object; current?: object } = {}) => {
       const selected: unknown[] = []
       const agent = { session: { header: { cwd, ...extra.header }, boundary: extra.boundary }, model: { current: () => extra.current, select: (s: unknown) => selected.push(s) } }
@@ -178,4 +191,11 @@ test('a provider that never answers is dropped after the timeout and the others 
     mock.timers.reset()
     warn.mock.restore()
   }
+})
+
+test('saving a binding moves an open blank session of that workspace to it', async () => {
+  const env = await setup()
+  const session = env.open(A)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(session.selected, [BOUND])
 })
