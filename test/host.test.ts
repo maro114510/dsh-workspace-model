@@ -39,6 +39,7 @@ async function setup(preset?: string) {
   return {
     services,
     dataDir,
+    emit: (name: string) => listeners[name]?.({}),
     state: (path: string) => call('/api/dsh-workspace-model/state?path=' + encodeURIComponent(path)).then((r: Response) => r.json()),
     save: (body: unknown) => call('/api/dsh-workspace-model/binding', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }) as Promise<Response>,
     /** An already-announced session: it reports the model it holds, the deployment default until one is selected. */
@@ -191,6 +192,111 @@ test('a provider that never answers is dropped after the timeout and the others 
     mock.timers.reset()
     warn.mock.restore()
   }
+})
+
+/** Records each provider id whose models are listed, so a test can see which providers were asked again. */
+function countListings(env: Awaited<ReturnType<typeof setup>>) {
+  const asked: string[] = []
+  const listModels = env.services.llm.listModels
+  env.services.llm.listModels = (id: string) => (asked.push(id), listModels(id))
+  return asked
+}
+
+test('two consecutive state requests list each provider once', async () => {
+  const env = await setup()
+  const asked = countListings(env)
+  await env.state(A)
+  const second = await env.state(A)
+  assert.deepEqual(asked, ['p1', 'p2'])
+  assert.deepEqual(second.groups.map((g: any) => g.id), ['p1', 'p2'])
+})
+
+test('state requests that arrive while the list is being built share that build', async () => {
+  const env = await setup()
+  const slowListModels = env.services.llm.listModels
+  env.services.llm.listModels = (id: string) => new Promise((ok) => setTimeout(() => ok(slowListModels(id)), 50))
+  const asked = countListings(env)
+  await Promise.all([env.state(A), env.state(B)])
+  assert.deepEqual(asked, ['p1', 'p2'])
+})
+
+test('after the set of providers changes, the next state request lists the providers again', async () => {
+  const env = await setup()
+  const asked = countListings(env)
+  await env.state(A)
+  await env.emit('llm/adapters-updated')
+  await env.state(A)
+  assert.deepEqual(asked, ['p1', 'p2', 'p1', 'p2'])
+})
+
+test('a reused list is kept for 10 minutes and listed again after that', async () => {
+  const env = await setup()
+  const asked = countListings(env)
+  const tenMinutes = 10 * 60_000
+  mock.timers.enable({ apis: ['Date'], now: 0 })
+  try {
+    await env.state(A)
+    mock.timers.tick(tenMinutes - 1)
+    await env.state(A)
+    assert.deepEqual(asked, ['p1', 'p2'], 'still reused just before 10 minutes')
+    mock.timers.tick(1)
+    await env.state(A)
+    assert.deepEqual(asked, ['p1', 'p2', 'p1', 'p2'])
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('a provider that returned no models or failed is listed again on the next request, while the healthy one is not', async () => {
+  const env = await setup()
+  const answers: (() => Promise<any[]>)[] = [async () => [], async () => Promise.reject(new Error('down')), async () => [{ id: 'm1', name: 'M1' }]]
+  const asked: string[] = []
+  env.services.llm.listModels = (id: string) => (asked.push(id), id === 'p1' ? answers.shift()!() : Promise.resolve([{ id: 'm3', name: 'M3' }]))
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    await env.state(A)
+    await env.state(A)
+    const third = await env.state(A)
+    assert.deepEqual(asked, ['p1', 'p2', 'p1', 'p1'])
+    assert.deepEqual(third.groups.map((g: any) => g.id), ['p1', 'p2'])
+  } finally {
+    warn.mock.restore()
+  }
+})
+
+test('a provider that timed out is listed again on the next request', async () => {
+  const env = await setup()
+  let hangs = true
+  const asked: string[] = []
+  env.services.llm.listModels = (id: string) => {
+    asked.push(id)
+    if (id === 'p1' && hangs) return (hangs = false), new Promise(() => {})
+    return Promise.resolve([{ id: 'm' + id, name: id }])
+  }
+  const warn = mock.method(console, 'warn', () => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const pending = env.state(A).finally(() => (settled = true))
+    for (let i = 0; i < 200 && !settled; i++) {
+      await new Promise((r) => setImmediate(r))
+      mock.timers.tick(10_000)
+    }
+    assert.deepEqual((await pending).groups.map((g: any) => g.id), ['p2'])
+    assert.deepEqual((await env.state(A)).groups.map((g: any) => g.id), ['p1', 'p2'])
+    assert.deepEqual(asked, ['p1', 'p2', 'p1'])
+  } finally {
+    mock.timers.reset()
+    warn.mock.restore()
+  }
+})
+
+test('a save that follows an open does not list the providers again', async () => {
+  const env = await setup()
+  const asked = countListings(env)
+  await env.state(A)
+  assert.equal((await env.save({ path: A, selection: BOUND })).status, 200)
+  assert.deepEqual(asked, ['p1', 'p2'])
 })
 
 test('saving a binding moves an open blank session of that workspace to it', async () => {

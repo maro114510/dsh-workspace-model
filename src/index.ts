@@ -21,6 +21,7 @@ const json = (value: unknown, status = 200) =>
 const fail = (status: number, error: string) => json({ ok: false, error, message: error }, status)
 
 const CATALOG_TIMEOUT_MS = 10_000
+const CATALOG_TTL_MS = 10 * 60_000
 const within = <T>(work: Promise<T>, ms: number, message: string) =>
   new Promise<T>((ok, ng) => {
     const timer = setTimeout(() => ng(new Error(message)), ms)
@@ -116,12 +117,18 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     }
   }
 
+  /** Each provider's group is shared by every request, including ones that arrive while it is still being listed. */
+  const listed = new Map<string, { group: Promise<any>; until?: number }>()
+  ctx.effect(() => ctx.on('llm/adapters-updated', () => listed.clear()), ID + ': llm/adapters-updated')
+
   /** Providers are listed in parallel, each bounded, so one slow or hung provider cannot stall the whole dialog. */
   async function catalog() {
     const llm = ctx.get('llm')
     const groups = await Promise.all(
-      (llm?.listProviders?.() ?? []).map((p: any) =>
-        within(
+      (llm?.listProviders?.() ?? []).map((p: any) => {
+        const hit = listed.get(p.id)
+        if (hit && (hit.until === undefined || Date.now() < hit.until)) return hit.group
+        const group = within(
           (async () => {
             const models = await Promise.all(
               (await llm.listModels(p.id)).map(async (m: any) => {
@@ -137,8 +144,15 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
         ).catch((e) => {
           warn(e) // one provider failing must not hide the others
           return null
-        }),
-      ),
+        })
+        const entry: { group: Promise<any>; until?: number } = { group }
+        listed.set(p.id, entry)
+        group.then((g) => {
+          if (g) entry.until = Date.now() + CATALOG_TTL_MS
+          else if (listed.get(p.id) === entry) listed.delete(p.id)
+        })
+        return group
+      }),
     )
     return groups.filter((g) => g !== null)
   }
