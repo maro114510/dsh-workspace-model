@@ -20,6 +20,13 @@ const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
 const fail = (status: number, error: string) => json({ ok: false, error, message: error }, status)
 
+const CATALOG_TIMEOUT_MS = 10_000
+const within = <T>(work: Promise<T>, ms: number, message: string) =>
+  new Promise<T>((ok, ng) => {
+    const timer = setTimeout(() => ng(new Error(message)), ms)
+    work.then(ok, ng).finally(() => clearTimeout(timer))
+  })
+
 const same = (a?: Selection | null, b?: Selection | null) =>
   a?.provider === b?.provider && a?.model === b?.model && (a?.reasoningEffort ?? '') === (b?.reasoningEffort ?? '')
 
@@ -86,23 +93,31 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     }
   }
 
+  /** Providers are listed in parallel, each bounded, so one slow or hung provider cannot stall the whole dialog. */
   async function catalog() {
     const llm = ctx.get('llm')
-    const groups: any[] = []
-    for (const p of llm?.listProviders?.() ?? []) {
-      try {
-        const models = []
-        for (const m of await llm.listModels(p.id)) {
-          const info = await llm.resolveModelInfo(p.id, m.id).catch(() => undefined)
-          const efforts = (info?.reasoning?.efforts ?? []).map((e: any) => ({ id: String(e.id), name: String(e.name ?? e.id) }))
-          models.push({ id: m.id, name: m.name ?? m.id, efforts })
-        }
-        if (models.length) groups.push({ id: p.id, name: p.name ?? p.id, models })
-      } catch (e) {
-        warn(e) // one provider failing must not hide the others
-      }
-    }
-    return groups
+    const groups = await Promise.all(
+      (llm?.listProviders?.() ?? []).map((p: any) =>
+        within(
+          (async () => {
+            const models = await Promise.all(
+              (await llm.listModels(p.id)).map(async (m: any) => {
+                const info = await llm.resolveModelInfo(p.id, m.id).catch(() => undefined)
+                const efforts = (info?.reasoning?.efforts ?? []).map((e: any) => ({ id: String(e.id), name: String(e.name ?? e.id) }))
+                return { id: m.id, name: m.name ?? m.id, efforts }
+              }),
+            )
+            return models.length ? { id: p.id, name: p.name ?? p.id, models } : null
+          })(),
+          CATALOG_TIMEOUT_MS,
+          `provider ${p.id} did not list its models in time`,
+        ).catch((e) => {
+          warn(e) // one provider failing must not hide the others
+          return null
+        }),
+      ),
+    )
+    return groups.filter((g) => g !== null)
   }
 
   const isTopLevel = (s: any) => s?.header && s.header.parentSession === undefined && s.header.origin !== 'subagent' && s.header.isSeeded !== true

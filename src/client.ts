@@ -110,6 +110,7 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
           { className: 'wsm-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Workspace model' },
           h('h2', null, 'Workspace model'),
           h('div', { className: 'wsm-note' }, path),
+          !state && !error && h('div', { className: 'wsm-note', role: 'status' }, 'Loading models…'),
           state &&
             h(
               'label',

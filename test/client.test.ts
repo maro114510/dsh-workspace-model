@@ -110,3 +110,11 @@ test('a catalog load failure shows an error and disables Save', async () => {
   assert.equal(env.button('Save').disabled, true)
   await env.close()
 })
+
+test('while the catalog is loading, a loading note is shown and Save stays disabled', async () => {
+  const env = await mount(new Promise(() => {}))
+  assert.match(env.container.querySelector('[role=status]')!.textContent!, /Loading models/)
+  assert.equal(env.selects().length, 0)
+  assert.equal(env.button('Save').disabled, true)
+  await env.close()
+})

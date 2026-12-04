@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import { apply } from '../lib/index.js'
 
 const A = '/work/a'
@@ -36,6 +36,7 @@ async function setup(preset?: string) {
   apply(scope, { dataDir })
   const call = (path: string, init?: RequestInit) => routes[path.split('?')[0]].fetch(new Request('http://x' + path, init))
   return {
+    services,
     dataDir,
     state: (path: string) => call('/api/dsh-workspace-model/state?path=' + encodeURIComponent(path)).then((r: Response) => r.json()),
     save: (body: unknown) => call('/api/dsh-workspace-model/binding', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }) as Promise<Response>,
@@ -148,3 +149,33 @@ test('a symlinked path and its real path share one binding', async () => {
   assert.deepEqual(await env.create(await realpath(join(base, 'real'))), [BOUND])
 })
 
+
+test('providers are listed in parallel', async () => {
+  const env = await setup()
+  env.services.llm.listModels = (id: string) => new Promise((ok) => setTimeout(() => ok([{ id: 'm' + id, name: id }]), 100))
+  const began = Date.now()
+  assert.equal((await env.state(A)).groups.length, 2)
+  assert.ok(Date.now() - began < 180, 'two 100ms providers take about 100ms, not 200ms')
+})
+
+test('a provider that never answers is dropped after the timeout and the others remain', async () => {
+  const env = await setup()
+  env.services.llm.listModels = (id: string) => (id === 'p1' ? new Promise(() => {}) : Promise.resolve([{ id: 'm3', name: 'M3' }]))
+  const warn = mock.method(console, 'warn', () => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const pending = env.state(A).finally(() => (settled = true))
+    // The timeout is armed after real file I/O, so advance the clock until the request settles.
+    for (let i = 0; i < 200 && !settled; i++) {
+      await new Promise((r) => setImmediate(r))
+      mock.timers.tick(10_000)
+    }
+    const state = await pending
+    assert.deepEqual(state.groups.map((g: any) => g.id), ['p2'])
+    assert.match(String(warn.mock.calls[0].arguments[0]), /p1 did not list/)
+  } finally {
+    mock.timers.reset()
+    warn.mock.restore()
+  }
+})
