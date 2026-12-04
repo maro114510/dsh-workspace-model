@@ -253,3 +253,22 @@ test('a save leaves a session alone when a nearer binding still applies to it', 
   await env.save({ path: A, selection: BOUND })
   assert.deepEqual([nearer.selected, inherits.selected], [[], [BOUND]])
 })
+
+test('a session that cannot be moved neither fails the save nor blocks the others', async () => {
+  const env = await setup()
+  const broken = env.open(A)
+  broken.model.select = () => {
+    throw new Error('closed')
+  }
+  const fine = env.open(A)
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    const res = await env.save({ path: A, selection: BOUND })
+    assert.equal(res.status, 200)
+    assert.deepEqual(fine.selected, [BOUND])
+    assert.deepEqual((await env.state(A)).binding, BOUND)
+    assert.equal(warn.mock.callCount(), 1)
+  } finally {
+    warn.mock.restore()
+  }
+})
