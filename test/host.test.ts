@@ -199,3 +199,12 @@ test('saving a binding moves an open blank session of that workspace to it', asy
   await env.save({ path: A, selection: BOUND })
   assert.deepEqual(session.selected, [BOUND])
 })
+
+test('saving a binding leaves sessions with history, subagents, and forks alone', async () => {
+  const env = await setup()
+  const started = env.open(A, { boundary: { openTurnStartSeq: null, lastTurn: 2 } })
+  const running = env.open(A, { boundary: { openTurnStartSeq: 5, lastTurn: 0 } })
+  const others = [{ origin: 'subagent' }, { parentSession: 's0' }, { isSeeded: true }].map((header) => env.open(A, { header }))
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([started, running, ...others].map((s) => s.selected), [[], [], [], [], []])
+})
