@@ -7,7 +7,7 @@
  */
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 export interface Selection { provider: string; model: string; reasoningEffort?: string }
 type Table = Record<string, Selection>
@@ -85,26 +85,28 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   }
 
   /** The binding on the path or its nearest ancestor, so git worktrees and sub-directories inherit it. */
-  async function find(path: string): Promise<Selection | null> {
-    const table = await load()
-    for (let d = await canonical(path); ; d = dirname(d)) {
+  const nearest = (table: Table, dir: string): Selection | null => {
+    for (let d = dir; ; d = dirname(d)) {
       if (table[d]) return table[d]
       if (dirname(d) === d) return null
     }
   }
-
-  const isInside = (dir: string, root: string) => dir === root || dir.startsWith(root.endsWith(sep) ? root : root + sep)
+  const find = async (path: string): Promise<Selection | null> => nearest(await load(), await canonical(path))
 
   /** DSH reuses an open blank session as the next conversation without announcing it again, so a saved binding has to reach it here. */
-  async function retarget(where: string, selection: Selection | null, previous: Selection | null) {
+  async function retarget(before: Table, after: Table) {
     const fallback = selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
-    const target = selection ?? fallback
     for (const agent of ctx.get('agents')?.list?.() ?? []) {
       const cwd = agent.session?.header?.cwd
-      if (!isTopLevel(agent.session) || !isBlank(agent.session)) continue
+      if (typeof cwd !== 'string' || !isTopLevel(agent.session) || !isBlank(agent.session)) continue
+      const dir = await canonical(cwd)
+      const previous = nearest(before, dir)
+      const next = nearest(after, dir)
+      if (same(previous, next)) continue
       const current = selectionOf(agent.model.current?.())
+      const target = next ?? fallback
       if (!target || same(current, target) || (!same(current, fallback) && !same(current, previous))) continue
-      if (typeof cwd === 'string' && isInside(await canonical(cwd), where)) agent.model.select(target)
+      agent.model.select(target)
     }
   }
 
@@ -188,9 +190,9 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
           if (selection.reasoningEffort && !model.efforts.some((e: any) => e.id === selection.reasoningEffort)) return fail(400, 'effort-unavailable')
         }
         const where = await canonical(body.path)
-        const previous = await find(where)
+        const before = await load()
         await save(where, selection)
-        await retarget(where, selection, previous)
+        await retarget(before, await load())
         return json({ ok: true, path: where, binding: selection })
       },
     ],
