@@ -235,3 +235,12 @@ test('clearing a binding returns only the blank sessions that held it to the dep
   await env.save({ path: A, selection: null })
   assert.deepEqual([holding.selected, atDefault.selected, picked.selected], [[DEFAULT], [], []])
 })
+
+test('a save reaches sub-directories of the workspace, not other workspaces or a shared prefix', async () => {
+  const env = await setup()
+  const inside = env.open(A + '/pkg')
+  const sharedPrefix = env.open('/work/ab')
+  const other = env.open(B)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([inside.selected, sharedPrefix.selected, other.selected], [[BOUND], [], []])
+})
