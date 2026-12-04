@@ -7,7 +7,7 @@
  */
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export interface Selection { provider: string; model: string; reasoningEffort?: string }
 type Table = Record<string, Selection>
@@ -93,6 +93,8 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     }
   }
 
+  const isInside = (dir: string, root: string) => dir === root || dir.startsWith(root.endsWith(sep) ? root : root + sep)
+
   /** DSH reuses an open blank session as the next conversation without announcing it again, so a saved binding has to reach it here. */
   async function retarget(where: string, selection: Selection | null, previous: Selection | null) {
     const fallback = selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
@@ -102,7 +104,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
       if (!isTopLevel(agent.session) || !isBlank(agent.session)) continue
       const current = selectionOf(agent.model.current?.())
       if (!target || same(current, target) || (!same(current, fallback) && !same(current, previous))) continue
-      if (typeof cwd === 'string' && (await canonical(cwd)).startsWith(where)) agent.model.select(target)
+      if (typeof cwd === 'string' && isInside(await canonical(cwd), where)) agent.model.select(target)
     }
   }
 
