@@ -97,16 +97,20 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   async function retarget(before: Table, after: Table) {
     const fallback = selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
     for (const agent of ctx.get('agents')?.list?.() ?? []) {
-      const cwd = agent.session?.header?.cwd
-      if (typeof cwd !== 'string' || !isTopLevel(agent.session) || !isBlank(agent.session)) continue
-      const dir = await canonical(cwd)
-      const previous = nearest(before, dir)
-      const next = nearest(after, dir)
-      if (same(previous, next)) continue
-      const current = selectionOf(agent.model.current?.())
-      const target = next ?? fallback
-      if (!target || same(current, target) || (!same(current, fallback) && !same(current, previous))) continue
-      agent.model.select(target)
+      try {
+        const cwd = agent.session?.header?.cwd
+        if (typeof cwd !== 'string' || !isTopLevel(agent.session) || !isBlank(agent.session)) continue
+        const dir = await canonical(cwd)
+        const previous = nearest(before, dir)
+        const next = nearest(after, dir)
+        if (same(previous, next)) continue
+        const current = selectionOf(agent.model.current?.())
+        const target = next ?? fallback
+        if (!target || same(current, target) || (!same(current, fallback) && !same(current, previous))) continue
+        agent.model.select(target)
+      } catch (e) {
+        warn(e) // the binding is already saved; one unmovable session must not fail the request
+      }
     }
   }
 
