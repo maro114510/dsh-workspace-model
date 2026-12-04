@@ -118,6 +118,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
 
   /** Each provider's group is shared by every request, including ones that arrive while it is still being listed. */
   const listed = new Map<string, Promise<any>>()
+  ctx.effect(() => ctx.on('llm/adapters-updated', () => listed.clear()), ID + ': llm/adapters-updated')
 
   /** Providers are listed in parallel, each bounded, so one slow or hung provider cannot stall the whole dialog. */
   async function catalog() {
