@@ -15,6 +15,7 @@ async function setup(preset?: string) {
   if (preset !== undefined) await writeFile(join(dataDir, 'bindings.json'), preset)
   const listeners: Record<string, (p: any) => Promise<void>> = {}
   const routes: Record<string, any> = {}
+  const live: any[] = []
   const services: Record<string, any> = {
     llm: {
       listProviders: () => [{ id: 'p1', name: 'P1' }, { id: 'p2', name: 'P2' }],
@@ -24,7 +25,7 @@ async function setup(preset?: string) {
     agentDefaultModel: { currentSelection: () => DEFAULT },
     // Exact match only, like the real registry: sub-directories and worktrees are not registered.
     workspaceRegistry: { resolveByPath: async (p: string) => (p === A || p === B ? { path: p } : undefined) },
-    agents: { turnBoundaryOf: (s: any) => s.boundary ?? { openTurnStartSeq: null, lastTurn: 0 } },
+    agents: { turnBoundaryOf: (s: any) => s.boundary ?? { openTurnStartSeq: null, lastTurn: 0 }, list: () => live },
     connection: { fetch: { register: (r: any) => ((routes[r.path] = r), () => {}) } },
   }
   const scope: any = {
@@ -40,6 +41,18 @@ async function setup(preset?: string) {
     dataDir,
     state: (path: string) => call('/api/dsh-workspace-model/state?path=' + encodeURIComponent(path)).then((r: Response) => r.json()),
     save: (body: unknown) => call('/api/dsh-workspace-model/binding', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }) as Promise<Response>,
+    /** An already-announced session: it reports the model it holds, the deployment default until one is selected. */
+    open: (cwd: string, extra: { header?: object; boundary?: object; current?: object } = {}) => {
+      let recorded: unknown
+      const selected: unknown[] = []
+      const agent = {
+        selected,
+        session: { header: { cwd, ...extra.header }, boundary: extra.boundary },
+        model: { current: () => recorded ?? extra.current ?? DEFAULT, select: (s: unknown) => (selected.push(s), (recorded = s)) },
+      }
+      live.push(agent)
+      return agent
+    },
     create: (cwd: string, extra: { header?: object; boundary?: object; current?: object } = {}) => {
       const selected: unknown[] = []
       const agent = { session: { header: { cwd, ...extra.header }, boundary: extra.boundary }, model: { current: () => extra.current, select: (s: unknown) => selected.push(s) } }
@@ -176,6 +189,86 @@ test('a provider that never answers is dropped after the timeout and the others 
     assert.match(String(warn.mock.calls[0].arguments[0]), /p1 did not list/)
   } finally {
     mock.timers.reset()
+    warn.mock.restore()
+  }
+})
+
+test('saving a binding moves an open blank session of that workspace to it', async () => {
+  const env = await setup()
+  const session = env.open(A)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(session.selected, [BOUND])
+})
+
+test('saving a binding leaves sessions with history, subagents, and forks alone', async () => {
+  const env = await setup()
+  const started = env.open(A, { boundary: { openTurnStartSeq: null, lastTurn: 2 } })
+  const running = env.open(A, { boundary: { openTurnStartSeq: 5, lastTurn: 0 } })
+  const others = [{ origin: 'subagent' }, { parentSession: 's0' }, { isSeeded: true }].map((header) => env.open(A, { header }))
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([started, running, ...others].map((s) => s.selected), [[], [], [], [], []])
+})
+
+test('saving a binding keeps a model picked in a blank session', async () => {
+  const env = await setup()
+  const picked = env.open(A, { current: { provider: 'p1', model: 'm2' } })
+  const following = env.open(A)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([picked.selected, following.selected], [[], [BOUND]])
+})
+
+test('rebinding moves a blank session that holds the old binding to the new one', async () => {
+  const env = await setup()
+  const next = { provider: 'p1', model: 'm2' }
+  await env.save({ path: A, selection: BOUND })
+  const holding = env.open(A, { current: BOUND })
+  await env.save({ path: A, selection: next })
+  assert.deepEqual(holding.selected, [next])
+})
+
+test('clearing a binding returns only the blank sessions that held it to the deployment default', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  const holding = env.open(A, { current: BOUND })
+  const atDefault = env.open(A)
+  const picked = env.open(A, { current: { provider: 'p1', model: 'm2' } })
+  await env.save({ path: A, selection: null })
+  assert.deepEqual([holding.selected, atDefault.selected, picked.selected], [[DEFAULT], [], []])
+})
+
+test('a save reaches sub-directories of the workspace, not other workspaces or a shared prefix', async () => {
+  const env = await setup()
+  const inside = env.open(A + '/pkg')
+  const sharedPrefix = env.open('/work/ab')
+  const other = env.open(B)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([inside.selected, sharedPrefix.selected, other.selected], [[BOUND], [], []])
+})
+
+test('a save leaves a session alone when a nearer binding still applies to it', async () => {
+  const env = await setup()
+  await env.save({ path: A + '/pkg', selection: { provider: 'p1', model: 'm2' } })
+  const nearer = env.open(A + '/pkg')
+  const inherits = env.open(A + '/other')
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([nearer.selected, inherits.selected], [[], [BOUND]])
+})
+
+test('a session that cannot be moved neither fails the save nor blocks the others', async () => {
+  const env = await setup()
+  const broken = env.open(A)
+  broken.model.select = () => {
+    throw new Error('closed')
+  }
+  const fine = env.open(A)
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    const res = await env.save({ path: A, selection: BOUND })
+    assert.equal(res.status, 200)
+    assert.deepEqual(fine.selected, [BOUND])
+    assert.deepEqual((await env.state(A)).binding, BOUND)
+    assert.equal(warn.mock.callCount(), 1)
+  } finally {
     warn.mock.restore()
   }
 })

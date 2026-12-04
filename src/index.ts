@@ -85,11 +85,34 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   }
 
   /** The binding on the path or its nearest ancestor, so git worktrees and sub-directories inherit it. */
-  async function find(path: string): Promise<Selection | null> {
-    const table = await load()
-    for (let d = await canonical(path); ; d = dirname(d)) {
+  const nearest = (table: Table, dir: string): Selection | null => {
+    for (let d = dir; ; d = dirname(d)) {
       if (table[d]) return table[d]
       if (dirname(d) === d) return null
+    }
+  }
+  async function find(path: string): Promise<Selection | null> {
+    return nearest(await load(), await canonical(path))
+  }
+
+  /** DSH reuses an open blank session as the next conversation without announcing it again, so a saved binding has to reach it here. */
+  async function retarget(before: Table, after: Table) {
+    const fallback = selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
+    for (const agent of ctx.get('agents')?.list?.() ?? []) {
+      try {
+        const cwd = agent.session?.header?.cwd
+        if (typeof cwd !== 'string' || !isTopLevel(agent.session) || !isBlank(agent.session)) continue
+        const dir = await canonical(cwd)
+        const previous = nearest(before, dir)
+        const next = nearest(after, dir)
+        if (same(previous, next)) continue
+        const current = selectionOf(agent.model.current?.())
+        const target = next ?? fallback
+        if (!target || same(current, target) || (!same(current, fallback) && !same(current, previous))) continue
+        agent.model.select(target)
+      } catch (e) {
+        warn(e) // the binding is already saved; one unmovable session must not fail the request
+      }
     }
   }
 
@@ -173,7 +196,9 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
           if (selection.reasoningEffort && !model.efforts.some((e: any) => e.id === selection.reasoningEffort)) return fail(400, 'effort-unavailable')
         }
         const where = await canonical(body.path)
+        const before = await load()
         await save(where, selection)
+        await retarget(before, await load())
         return json({ ok: true, path: where, binding: selection })
       },
     ],
