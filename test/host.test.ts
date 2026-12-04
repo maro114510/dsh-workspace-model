@@ -225,3 +225,13 @@ test('rebinding moves a blank session that holds the old binding to the new one'
   await env.save({ path: A, selection: next })
   assert.deepEqual(holding.selected, [next])
 })
+
+test('clearing a binding returns only the blank sessions that held it to the deployment default', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  const holding = env.open(A, { current: BOUND })
+  const atDefault = env.open(A)
+  const picked = env.open(A, { current: { provider: 'p1', model: 'm2' } })
+  await env.save({ path: A, selection: null })
+  assert.deepEqual([holding.selected, atDefault.selected, picked.selected], [[DEFAULT], [], []])
+})
