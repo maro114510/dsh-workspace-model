@@ -147,7 +147,10 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
         })
         const entry: { group: Promise<any>; until?: number } = { group }
         listed.set(p.id, entry)
-        group.then(() => (entry.until = Date.now() + CATALOG_TTL_MS))
+        group.then((g) => {
+          if (g) entry.until = Date.now() + CATALOG_TTL_MS
+          else if (listed.get(p.id) === entry) listed.delete(p.id)
+        })
         return group
       }),
     )
