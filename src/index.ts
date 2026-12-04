@@ -93,6 +93,14 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     }
   }
 
+  /** DSH reuses an open blank session as the next conversation without announcing it again, so a saved binding has to reach it here. */
+  async function retarget(where: string, selection: Selection | null) {
+    for (const agent of ctx.get('agents')?.list?.() ?? []) {
+      const cwd = agent.session?.header?.cwd
+      if (selection && typeof cwd === 'string' && (await canonical(cwd)).startsWith(where)) agent.model.select(selection)
+    }
+  }
+
   /** Providers are listed in parallel, each bounded, so one slow or hung provider cannot stall the whole dialog. */
   async function catalog() {
     const llm = ctx.get('llm')
@@ -174,6 +182,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
         }
         const where = await canonical(body.path)
         await save(where, selection)
+        await retarget(where, selection)
         return json({ ok: true, path: where, binding: selection })
       },
     ],
