@@ -208,3 +208,11 @@ test('saving a binding leaves sessions with history, subagents, and forks alone'
   await env.save({ path: A, selection: BOUND })
   assert.deepEqual([started, running, ...others].map((s) => s.selected), [[], [], [], [], []])
 })
+
+test('saving a binding keeps a model picked in a blank session', async () => {
+  const env = await setup()
+  const picked = env.open(A, { current: { provider: 'p1', model: 'm2' } })
+  const following = env.open(A)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([picked.selected, following.selected], [[], [BOUND]])
+})
