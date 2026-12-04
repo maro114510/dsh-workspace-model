@@ -116,12 +116,17 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     }
   }
 
+  /** Each provider's group is shared by every request, including ones that arrive while it is still being listed. */
+  const listed = new Map<string, Promise<any>>()
+
   /** Providers are listed in parallel, each bounded, so one slow or hung provider cannot stall the whole dialog. */
   async function catalog() {
     const llm = ctx.get('llm')
     const groups = await Promise.all(
-      (llm?.listProviders?.() ?? []).map((p: any) =>
-        within(
+      (llm?.listProviders?.() ?? []).map((p: any) => {
+        const hit = listed.get(p.id)
+        if (hit) return hit
+        const group = within(
           (async () => {
             const models = await Promise.all(
               (await llm.listModels(p.id)).map(async (m: any) => {
@@ -137,8 +142,10 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
         ).catch((e) => {
           warn(e) // one provider failing must not hide the others
           return null
-        }),
-      ),
+        })
+        listed.set(p.id, group)
+        return group
+      }),
     )
     return groups.filter((g) => g !== null)
   }
