@@ -244,3 +244,12 @@ test('a save reaches sub-directories of the workspace, not other workspaces or a
   await env.save({ path: A, selection: BOUND })
   assert.deepEqual([inside.selected, sharedPrefix.selected, other.selected], [[BOUND], [], []])
 })
+
+test('a save leaves a session alone when a nearer binding still applies to it', async () => {
+  const env = await setup()
+  await env.save({ path: A + '/pkg', selection: { provider: 'p1', model: 'm2' } })
+  const nearer = env.open(A + '/pkg')
+  const inherits = env.open(A + '/other')
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual([nearer.selected, inherits.selected], [[], [BOUND]])
+})
