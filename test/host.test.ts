@@ -10,7 +10,7 @@ const B = '/work/b'
 const DEFAULT = { provider: 'p1', model: 'm1' }
 const BOUND = { provider: 'p2', model: 'm3', reasoningEffort: 'high' }
 
-async function setup(preset?: string) {
+async function setup(preset?: string, edit?: (services: Record<string, any>) => void) {
   const dataDir = await mkdtemp(join(tmpdir(), 'wsm-'))
   if (preset !== undefined) await writeFile(join(dataDir, 'bindings.json'), preset)
   const listeners: Record<string, (p: any) => Promise<void>> = {}
@@ -28,6 +28,7 @@ async function setup(preset?: string) {
     agents: { turnBoundaryOf: (s: any) => s.boundary ?? { openTurnStartSeq: null, lastTurn: 0 }, list: () => live },
     connection: { fetch: { register: (r: any) => ((routes[r.path] = r), () => {}) } },
   }
+  edit?.(services)
   const scope: any = {
     get: (name: string) => services[name],
     on: (name: string, fn: any) => ((listeners[name] = fn), () => {}),
@@ -54,10 +55,10 @@ async function setup(preset?: string) {
       live.push(agent)
       return agent
     },
-    create: (cwd: string, extra: { header?: object; boundary?: object; current?: object } = {}) => {
+    create: (cwd: string, extra: { header?: object; boundary?: object; current?: object; source?: string } = {}) => {
       const selected: unknown[] = []
       const agent = { session: { header: { cwd, ...extra.header }, boundary: extra.boundary }, model: { current: () => extra.current, select: (s: unknown) => selected.push(s) } }
-      return listeners['agent/created']({ agent }).then(() => selected)
+      return listeners['agent/created']({ agent, source: extra.source ?? 'startup' }).then(() => selected)
     },
   }
 }
@@ -90,6 +91,41 @@ test('a model the creator chose explicitly is kept; the deployment default is no
   await env.save({ path: A, selection: BOUND })
   assert.deepEqual(await env.create(A, { current: { provider: 'p1', model: 'm2' } }), [])
   assert.deepEqual(await env.create(A, { current: DEFAULT }), [BOUND])
+})
+
+test('a resumed blank session receives the current binding even when it records an older model', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A, { current: { provider: 'p1', model: 'm2' }, source: 'resume' }), [BOUND])
+})
+
+test('a resumed session with history, a subagent, or a fork receives nothing', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A, { boundary: { openTurnStartSeq: null, lastTurn: 2 }, source: 'resume' }), [])
+  for (const header of [{ origin: 'subagent' }, { parentSession: 's0' }, { isSeeded: true }]) {
+    assert.deepEqual(await env.create(A, { header, source: 'resume' }), [], JSON.stringify(header))
+  }
+})
+
+test('a resumed session in an unbound workspace keeps its recorded model', async () => {
+  const env = await setup()
+  const old = { provider: 'p2', model: 'm3' }
+  assert.deepEqual(await env.create(B, { current: old, source: 'resume' }), [])
+})
+
+test('a session is not treated as blank when the turn-boundary service is missing', async () => {
+  const env = await setup(undefined, (services) => delete services.agents)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A), [])
+  assert.deepEqual(await env.create(A, { source: 'resume' }), [])
+})
+
+test('a session receives nothing when the deployment default is unknown', async () => {
+  const env = await setup(undefined, (services) => delete services.agentDefaultModel)
+  await env.save({ path: A, selection: BOUND })
+  assert.deepEqual(await env.create(A, { current: DEFAULT }), [])
+  assert.deepEqual(await env.create(A), [])
 })
 
 test('sub-directories and worktrees inherit the nearest bound ancestor', async () => {

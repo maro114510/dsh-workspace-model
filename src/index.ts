@@ -158,25 +158,31 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   }
 
   const isTopLevel = (s: any) => s?.header && s.header.parentSession === undefined && s.header.origin !== 'subagent' && s.header.isSeeded !== true
+  /** Without a readable boundary the session cannot be shown to be blank, so it is left alone. */
   const isBlank = (s: any) => {
-    const boundary = ctx.get('agents')?.turnBoundaryOf?.(s)
-    return !boundary || (boundary.openTurnStartSeq == null && !boundary.lastTurn)
+    const agents = ctx.get('agents')
+    if (typeof agents?.turnBoundaryOf !== 'function') return false
+    const boundary = agents.turnBoundaryOf(s)
+    return !!boundary && boundary.openTurnStartSeq == null && !boundary.lastTurn
   }
-  /** A creator that picked a model other than the deployment default keeps its choice. */
+  /** A creator that picked a model other than the deployment default keeps its choice; an unknown default counts as one. */
   const hasExplicitRoute = (agent: any) => {
     const current = selectionOf(agent.model.current?.())
     const fallback = selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
-    return !!current && !!fallback && !same(current, fallback)
+    if (!fallback) return true
+    return !!current && !same(current, fallback)
   }
 
   ctx.effect(
     () =>
-      ctx.on('agent/created', async ({ agent }: any) => {
+      ctx.on('agent/created', async ({ agent, source }: any) => {
         try {
           const session = agent?.session
           const cwd = session?.header?.cwd
           if (typeof cwd !== 'string' || typeof agent.model?.select !== 'function') return
-          if (!isTopLevel(session) || !isBlank(session) || hasExplicitRoute(agent)) return
+          if (!isTopLevel(session) || !isBlank(session)) return
+          // A resumed blank session records the model it held before; the binding current at resume time wins.
+          if (source !== 'resume' && hasExplicitRoute(agent)) return
           const selection = await find(cwd)
           if (selection) agent.model.select(selection)
         } catch (e) {
