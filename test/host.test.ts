@@ -195,6 +195,14 @@ test('concurrent first-load and saves keep every binding', async () => {
   assert.deepEqual(Object.keys(file.bindings).sort(), [A, B, '/work/c'])
 })
 
+test('the bindings file is cached until the plugin reloads', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  await writeFile(join(env.dataDir, 'bindings.json'), JSON.stringify({ version: 1, bindings: { [B]: DEFAULT } }))
+  assert.deepEqual((await env.state(A, { catalog: false })).binding, BOUND)
+  assert.deepEqual(await env.create(B), [], 'the replaced file is not read again')
+})
+
 test('a symlinked path and its real path share one binding', async () => {
   const base = await mkdtemp(join(tmpdir(), 'wsm-link-'))
   await mkdir(join(base, 'real'))
