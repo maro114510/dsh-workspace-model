@@ -283,12 +283,20 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
           if (selection.reasoningEffort) {
             let efforts = model.efforts
             if (!efforts.length) {
+              const abort = new AbortController()
               try {
-                efforts = effortsOf(await resolveInfo(llm, provider.id, model.id))
+                // The save path needs the same bound and cancellation as the catalog path.
+                const info = await within(
+                  resolveInfo(llm, provider.id, model.id, abort.signal),
+                  CATALOG_TIMEOUT_MS,
+                  `provider ${provider.id} did not answer in time`,
+                  abort,
+                )
+                efforts = effortsOf(info)
               } catch {
-                // The list may have been built while the provider was flaky. Accept only the stored
-                // selection, so a newly picked effort is never saved without validation.
-                if (!same(before[where], selection)) return fail(503, 'model-info-unavailable')
+                // The list may have been built while the provider was flaky. Accept only the effective
+                // stored selection, so a newly picked effort is never saved without validation.
+                if (!same(nearest(before, where), selection)) return fail(503, 'model-info-unavailable')
                 efforts = [{ id: selection.reasoningEffort, name: selection.reasoningEffort }]
               }
             }

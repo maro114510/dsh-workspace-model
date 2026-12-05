@@ -391,6 +391,16 @@ test('clearing a binding returns only the blank sessions that held it to the dep
   assert.deepEqual([holding.selected, atDefault.selected, picked.selected], [[DEFAULT], [], []])
 })
 
+test('clearing a nested binding moves its blank session to the nearest remaining ancestor binding', async () => {
+  const env = await setup()
+  const near = { provider: 'p1', model: 'm2' }
+  await env.save({ path: A, selection: BOUND })
+  await env.save({ path: A + '/pkg', selection: near })
+  const holding = env.open(A + '/pkg', { current: near })
+  await env.save({ path: A + '/pkg', selection: null })
+  assert.deepEqual(holding.selected, [BOUND])
+})
+
 test('a save reaches sub-directories of the workspace, not other workspaces or a shared prefix', async () => {
   const env = await setup()
   const inside = env.open(A + '/pkg')
@@ -574,6 +584,51 @@ test('a stored effort survives when model information stays unavailable', async 
   try {
     const res = await env.save({ path: A, selection: BOUND })
     assert.equal(res.status, 200)
+  } finally {
+    warn.mock.restore()
+  }
+})
+
+test('a model-info lookup during a save is bounded and does not hang the request', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: BOUND } })
+  let calls = 0
+  const env = await setup(preset, (services) => {
+    services.llm.resolveModelInfo = async (_provider: string, model: string) => {
+      if (model !== 'm3') return {}
+      calls++
+      return calls === 1 ? {} : new Promise(() => {})
+    }
+  })
+  await env.state(A) // cache the provider with an empty effort list for m3
+  const warn = mock.method(console, 'warn', () => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const pending = env.save({ path: A, selection: BOUND }).finally(() => (settled = true))
+    for (let i = 0; i < 200 && !settled; i++) {
+      await new Promise((r) => setImmediate(r))
+      mock.timers.tick(10_000)
+    }
+    const res = await pending
+    assert.equal(res.status, 200)
+  } finally {
+    mock.timers.reset()
+    warn.mock.restore()
+  }
+})
+
+test('a stored effort inherited from an ancestor is accepted when model information is unavailable', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: BOUND } })
+  const env = await setup(preset, (services) => {
+    services.llm.resolveModelInfo = async () => {
+      throw new Error('down')
+    }
+  })
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    const res = await env.save({ path: A + '/pkg', selection: BOUND })
+    assert.equal(res.status, 200)
+    assert.deepEqual((await env.state(A + '/pkg', { catalog: false })).binding, BOUND)
   } finally {
     warn.mock.restore()
   }
