@@ -3,9 +3,12 @@
  * Compiled to a plain script because the host loads it through window.__ModuleLoader__.
  */
 type Row = { id: string; name: string }
-type Group = Row & { models: (Row & { efforts: Row[] })[] }
+type ModelRow = Row & { efforts: Row[] }
+type Group = Row & { models: ModelRow[] }
 type Binding = { provider: string; model: string; reasoningEffort?: string }
-type State = { ok: boolean; message?: string; binding: Binding | null; groups: Group[] }
+type Failure = { id: string; name: string; reason: string }
+type Inherited = { path: string; binding: Binding }
+type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; groups: Group[]; failures?: Failure[] }
 
 ;(window as any).__ModuleLoader__.load({
   id: 'dsh-workspace-model',
@@ -13,6 +16,9 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
     const React = require('react')
     const h = React.createElement
     const SEP = '\u0000'
+    const NS = 'dsh-workspace-model'
+    const STATE_URL = 'api/dsh-workspace-model/state?path='
+    const BINDING_URL = 'api/dsh-workspace-model/binding'
     // Surface and ink come from the static palette, not the --dsw-alias-* tokens: skins such as the wallpaper glass plugin
     // turn those aliases translucent and light while text stays white, which made the dialog unreadable.
     const CSS = [
@@ -20,7 +26,7 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
       '.wsm-mask{position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1)}',
       '.wsm-dialog{--wsm-bg:var(--dsw-static-neutral-bluish-00);--wsm-ink:var(--dsw-static-neutral-bluish-1000);--wsm-sub:var(--dsw-static-neutral-bluish-700);--wsm-line:rgba(0,0,0,.12)}',
       'body[data-ds-dark-theme] .wsm-dialog{--wsm-bg:var(--dsw-static-neutral-bluish-850);--wsm-ink:var(--dsw-static-neutral-bluish-50);--wsm-sub:var(--dsw-static-neutral-bluish-300);--wsm-line:rgba(255,255,255,.16)}',
-      '.wsm-dialog{position:relative;display:flex;flex-direction:column;gap:12px;width:min(420px,calc(100% - 48px));padding:20px 24px;border-radius:var(--dsw-radius-panel);background:var(--wsm-bg);box-shadow:var(--dsw-elevation-prominent);color:var(--wsm-ink)}',
+      '.wsm-dialog{position:relative;display:flex;flex-direction:column;gap:12px;width:min(420px,calc(100% - 48px));padding:20px 24px;border-radius:var(--dsw-radius-panel);background:var(--wsm-bg);box-shadow:var(--dsw-elevation-prominent);color:var(--wsm-ink);outline:none}',
       '.wsm-dialog h2{margin:0;font-size:16px;font-weight:500}',
       '.wsm-note{font-size:12px;line-height:16px;color:var(--wsm-sub);overflow-wrap:anywhere}',
       '.wsm-dialog label{display:flex;flex-direction:column;gap:4px;font-size:12px}',
@@ -31,6 +37,107 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
       '.wsm-footer button:disabled{opacity:.4;cursor:not-allowed}',
       '.wsm-footer .wsm-primary{background:var(--wsm-ink);color:var(--wsm-bg)}',
     ].join('')
+
+    const EN: Record<string, string> = {
+      'menu.title': 'Workspace model…',
+      'menu.bound': 'Workspace model: {provider}/{model}',
+      'dialog.title': 'Workspace model',
+      'dialog.model': 'Model',
+      'dialog.effort': 'Reasoning effort',
+      'dialog.auto': 'Auto',
+      'dialog.followDefault': 'Follow the global default',
+      'dialog.inherited': 'No model is set here; sessions inherit the one set on {path}.',
+      'dialog.stale': 'The saved model ({model}) is no longer available. Choose another model or follow the global default.',
+      'dialog.unavailable': '{model} (unavailable)',
+      'dialog.unavailableEffort': '{effort} (unavailable)',
+      'dialog.loading': 'Loading models…',
+      'dialog.empty': 'No models are available. Add a provider in Settings → Models.',
+      'dialog.failures': 'Could not list models for {names}.',
+      'dialog.loadFailed': 'Could not load models: {reason}',
+      'dialog.saveFailed': 'Could not save: {reason}',
+      'dialog.cancel': 'Cancel',
+      'dialog.save': 'Save',
+      'dialog.saving': 'Saving…',
+      'error.invalidPath': 'The workspace path is invalid.',
+      'error.modelUnavailable': 'That model is no longer available.',
+      'error.effortUnavailable': 'That reasoning effort is not available for the model.',
+      'error.providerTimeout': 'The provider did not answer in time. Try again.',
+      'error.bindingsUnreadable': 'The bindings file bindings.json could not be read. Fix or remove it, then reopen this dialog.',
+      'error.modelInfoUnavailable': 'The model information could not be read. Try again.',
+      'error.internal': 'The server could not complete the request.',
+    }
+    const JA: Record<string, string> = {
+      'menu.title': 'ワークスペースモデル…',
+      'menu.bound': 'ワークスペースモデル: {provider}/{model}',
+      'dialog.title': 'ワークスペースモデル',
+      'dialog.model': 'モデル',
+      'dialog.effort': '推論の強さ',
+      'dialog.auto': '自動',
+      'dialog.followDefault': '全体の既定に従う',
+      'dialog.inherited': 'ここにはモデルを設定していない。{path}の設定を引き継ぐ。',
+      'dialog.stale': '保存済みのモデル（{model}）は使えなくなっている。別のモデルを選ぶか、全体の既定に従うを選んで保存する。',
+      'dialog.unavailable': '{model}（使用不可）',
+      'dialog.unavailableEffort': '{effort}（使用不可）',
+      'dialog.loading': 'モデルを読み込み中…',
+      'dialog.empty': '使えるモデルがない。設定の「モデル」でプロバイダーを追加する。',
+      'dialog.failures': '{names}のモデル一覧を取得できなかった。',
+      'dialog.loadFailed': 'モデルを読み込めなかった: {reason}',
+      'dialog.saveFailed': '保存できなかった: {reason}',
+      'dialog.cancel': 'キャンセル',
+      'dialog.save': '保存',
+      'dialog.saving': '保存中…',
+      'error.invalidPath': 'ワークスペースのパスが正しくない。',
+      'error.modelUnavailable': 'そのモデルは使えなくなっている。',
+      'error.effortUnavailable': 'その推論の強さはこのモデルで使えない。',
+      'error.providerTimeout': 'プロバイダーが時間内に応答しなかった。もう一度試す。',
+      'error.bindingsUnreadable': '割り当てファイルbindings.jsonを読めなかった。直すか削除してから、このダイアログを開き直す。',
+      'error.modelInfoUnavailable': 'モデル情報を取得できなかった。もう一度試す。',
+      'error.internal': 'サーバーが処理を完了できなかった。',
+    }
+    const ERROR_KEYS: Record<string, string> = {
+      'invalid-path': 'error.invalidPath',
+      'model-unavailable': 'error.modelUnavailable',
+      'effort-unavailable': 'error.effortUnavailable',
+      'provider-timeout': 'error.providerTimeout',
+      'bindings-unreadable': 'error.bindingsUnreadable',
+      'model-info-unavailable': 'error.modelInfoUnavailable',
+      'internal-error': 'error.internal',
+    }
+
+    const fill = (template: string, params?: Record<string, unknown>) =>
+      template.replace(/\{(\w+)\}/g, (match, name: string) => (params && name in params ? String(params[name]) : match))
+    let t: (key: string, params?: Record<string, unknown>) => string = (key, params) => fill(EN[key] ?? key, params)
+
+    class HttpError extends Error {
+      constructor(readonly status: number, readonly body: any) {
+        super('HTTP ' + status)
+      }
+    }
+
+    /** Read the body once, without assuming it is JSON: a proxy error page must show its status, not a parse error. */
+    async function request(url: string, init: RequestInit = {}): Promise<any> {
+      const res = await fetch(url, init)
+      const text = await res.text()
+      let body: any = null
+      if (text) {
+        try {
+          body = JSON.parse(text)
+        } catch {}
+      }
+      if (!res.ok || body?.ok === false) throw new HttpError(res.status, body)
+      if (!body) throw new HttpError(res.status, null)
+      return body
+    }
+
+    function errorText(error: unknown): string {
+      if (error instanceof HttpError) {
+        const code = error.body?.error
+        if (typeof code === 'string' && ERROR_KEYS[code]) return t(ERROR_KEYS[code])
+        if (typeof error.body?.message === 'string' && error.body.message) return error.body.message
+        return 'HTTP ' + error.status
+      }
+      return error instanceof Error ? error.message : String(error)
+    }
 
     /** Outline folder with a sparkle, drawn like the neighbouring menu icons: 16px, currentColor. */
     function ModelIcon() {
@@ -45,8 +152,13 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
 
     // The menu action opens the dialog by setting this path; the overlay component subscribes to it.
     let target: string | null = null
+    let returnFocus: HTMLElement | null = null
     const listeners = new Set<() => void>()
     const open = (path: string | null) => {
+      if (path !== null && target === null) {
+        const active = document.activeElement
+        returnFocus = active && typeof (active as HTMLElement).focus === 'function' ? (active as HTMLElement) : null
+      }
       target = path
       listeners.forEach((listener) => listener())
     }
@@ -55,48 +167,126 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
       return () => listeners.delete(listener)
     }
 
+    const findModel = (groups: Group[], choice: string): ModelRow | undefined => {
+      const [provider, model] = choice.split(SEP)
+      return groups.find((g) => g.id === provider)?.models.find((m) => m.id === model)
+    }
+
+    const focusable = (root: HTMLElement | null): HTMLElement[] =>
+      root
+        ? [...root.querySelectorAll<HTMLElement>('button,select,input,textarea,a[href],[tabindex]')].filter(
+            (element) => element.getAttribute('tabindex') !== '-1' && !element.hasAttribute('disabled'),
+          )
+        : []
+
     function Body({ path }: { path: string }) {
       const [state, setState]: [State | null, (s: State) => void] = React.useState(null)
       const [choice, setChoice]: [string, (s: string) => void] = React.useState('')
       const [effort, setEffort]: [string, (s: string) => void] = React.useState('')
+      const [initial, setInitial]: [{ choice: string; effort: string }, (s: { choice: string; effort: string }) => void] = React.useState({
+        choice: '',
+        effort: '',
+      })
       const [error, setError]: [string, (s: string) => void] = React.useState('')
       const [busy, setBusy]: [boolean, (s: boolean) => void] = React.useState(false)
+      const dialog: { current: HTMLDivElement | null } = React.useRef(null)
+      const select: { current: HTMLSelectElement | null } = React.useRef(null)
+      const previous: { current: HTMLElement | null } = React.useRef(returnFocus)
 
       React.useEffect(() => {
-        fetch('api/dsh-workspace-model/state?path=' + encodeURIComponent(path), { credentials: 'same-origin' })
-          .then((r) => r.json())
-          .then((s: State) => {
-            if (!s.ok) throw new Error(s.message)
-            setState(s)
-            const b = s.binding
-            // A saved model that left the catalog is shown as "follow default" rather than a blank select.
-            if (b && s.groups.some((g) => g.id === b.provider && g.models.some((m) => m.id === b.model))) {
-              setChoice(b.provider + SEP + b.model)
-              setEffort(b.reasoningEffort ?? '')
-            }
-          })
-          .catch((e: Error) => setError('Could not load models: ' + e.message))
+        let alive = true
+        const controller = new AbortController()
+        ;(async () => {
+          try {
+            const body: State = await request(STATE_URL + encodeURIComponent(path), {
+              credentials: 'same-origin',
+              signal: controller.signal,
+            })
+            if (!alive) return
+            const effective = body.binding ?? body.inherited?.binding ?? null
+            const nextChoice = effective ? effective.provider + SEP + effective.model : ''
+            const nextEffort = effective?.reasoningEffort ?? ''
+            setState(body)
+            setChoice(nextChoice)
+            setEffort(nextEffort)
+            setInitial({ choice: nextChoice, effort: nextEffort })
+          } catch (e) {
+            if (!alive || controller.signal.aborted) return
+            setError(t('dialog.loadFailed', { reason: errorText(e) }))
+          }
+        })()
+        return () => {
+          alive = false
+          controller.abort()
+        }
       }, [path])
 
-      const [provider, model] = choice.split(SEP)
-      const efforts = state?.groups.find((g) => g.id === provider)?.models.find((m) => m.id === model)?.efforts ?? []
+      React.useEffect(() => {
+        dialog.current?.focus()
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            open(null)
+            return
+          }
+          if (event.key !== 'Tab') return
+          const items = focusable(dialog.current)
+          if (!items.length) {
+            event.preventDefault()
+            return
+          }
+          const active = document.activeElement
+          if (!dialog.current?.contains(active)) {
+            event.preventDefault()
+            items[0].focus()
+          } else if (event.shiftKey && (active === items[0] || active === dialog.current)) {
+            event.preventDefault()
+            items[items.length - 1].focus()
+          } else if (!event.shiftKey && (active === items[items.length - 1] || active === dialog.current)) {
+            event.preventDefault()
+            items[0].focus()
+          }
+        }
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          document.removeEventListener('keydown', onKeyDown)
+          const back = previous.current
+          if (back?.isConnected) back.focus()
+        }
+      }, [])
+
+      // The select appears only after the state arrives; move focus to it unless the user already moved elsewhere.
+      React.useEffect(() => {
+        if (state && document.activeElement === dialog.current) select.current?.focus()
+      }, [state])
+
+      const groups = state?.groups ?? []
+      const failures = state?.failures ?? []
+      const inherited = state?.inherited ?? null
+      const effective = state?.binding ?? inherited?.binding ?? null
+      const effectiveChoice = effective ? effective.provider + SEP + effective.model : ''
+      const unavailable = !!effective && !findModel(groups, effectiveChoice)
+      const dirty = choice !== initial.choice || effort !== initial.effort
+      const blocked = !state || busy || ((!!inherited || unavailable) && !dirty)
+      const efforts = findModel(groups, choice)?.efforts ?? []
 
       async function save() {
+        if (blocked) return
         setBusy(true)
+        setError('')
+        const [provider, model] = choice.split(SEP)
         const selection = choice ? { provider, model, ...(effort ? { reasoningEffort: effort } : {}) } : null
         try {
-          const res = await fetch('api/dsh-workspace-model/binding', {
+          await request(BINDING_URL, {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ path, selection }),
           })
-          const body = await res.json().catch(() => ({}))
-          if (!res.ok) throw new Error(body.message ?? 'HTTP ' + res.status)
           open(null)
         } catch (e) {
           setBusy(false)
-          setError('Could not save: ' + (e as Error).message)
+          setError(t('dialog.saveFailed', { reason: errorText(e) }))
         }
       }
 
@@ -107,42 +297,72 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
         h('div', { className: 'wsm-mask', onClick: () => open(null) }),
         h(
           'div',
-          { className: 'wsm-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Workspace model' },
-          h('h2', null, 'Workspace model'),
+          {
+            ref: dialog,
+            className: 'wsm-dialog',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': t('dialog.title'),
+            tabIndex: -1,
+          },
+          h('h2', null, t('dialog.title')),
           h('div', { className: 'wsm-note' }, path),
-          !state && !error && h('div', { className: 'wsm-note', role: 'status' }, 'Loading models…'),
+          inherited && h('div', { className: 'wsm-note', 'data-wsm': 'inherited' }, t('dialog.inherited', { path: inherited.path })),
+          unavailable &&
+            !inherited &&
+            h('div', { className: 'wsm-note', 'data-wsm': 'stale' }, t('dialog.stale', { model: effective!.provider + '/' + effective!.model })),
+          !state && !error && h('div', { className: 'wsm-note', role: 'status' }, t('dialog.loading')),
           state &&
             h(
               'label',
               null,
-              'Model',
+              t('dialog.model'),
               h(
                 'select',
-                { value: choice, onChange: (e: any) => (setChoice(e.target.value), setEffort('')) },
-                h('option', { value: '' }, 'Follow the global default'),
-                ...state.groups.map((g) =>
+                {
+                  ref: select,
+                  value: choice,
+                  onChange: (e: any) => {
+                    setChoice(e.target.value)
+                    setEffort('')
+                  },
+                },
+                h('option', { value: '' }, t('dialog.followDefault')),
+                ...groups.map((g) =>
                   h('optgroup', { key: g.id, label: g.name }, ...g.models.map((m) => h('option', { key: m.id, value: g.id + SEP + m.id }, m.name))),
                 ),
+                unavailable &&
+                  h('option', { value: effectiveChoice }, t('dialog.unavailable', { model: effective!.provider + '/' + effective!.model })),
               ),
             ),
-          efforts.length > 0 &&
+          state &&
+            (efforts.length > 0 || effort) &&
             h(
               'label',
               null,
-              'Reasoning effort',
+              t('dialog.effort'),
               h(
                 'select',
                 { value: effort, onChange: (e: any) => setEffort(e.target.value) },
-                h('option', { value: '' }, 'Auto'),
+                h('option', { value: '' }, t('dialog.auto')),
                 ...efforts.map((x) => h('option', { key: x.id, value: x.id }, x.name)),
+                effort && !efforts.some((x) => x.id === effort) && h('option', { value: effort }, t('dialog.unavailableEffort', { effort })),
               ),
+            ),
+          state && groups.length === 0 && h('div', { className: 'wsm-note', role: 'status' }, t('dialog.empty')),
+          state &&
+            failures.length > 0 &&
+            h(
+              'div',
+              { className: 'wsm-note', 'data-wsm': 'failures' },
+              t('dialog.failures', { names: failures.map((failure) => failure.name).join(', ') }),
             ),
           error && h('div', { className: 'wsm-error', role: 'alert' }, error),
           h(
             'div',
             { className: 'wsm-footer' },
-            h('button', { type: 'button', onClick: () => open(null) }, 'Cancel'),
-            h('button', { type: 'button', className: 'wsm-primary', disabled: busy || !state, onClick: save }, 'Save'),
+            h('button', { type: 'button', onClick: () => open(null) }, t('dialog.cancel')),
+            h('button', { type: 'button', className: 'wsm-primary', disabled: blocked, onClick: save }, busy ? t('dialog.saving') : t('dialog.save')),
           ),
         ),
       )
@@ -156,14 +376,44 @@ type State = { ok: boolean; message?: string; binding: Binding | null; groups: G
     return {
       inject: ['slots', 'contextMenus'],
       apply(ctx: any) {
+        target = null
+        returnFocus = null
+        t = (key, params) => fill(EN[key] ?? key, params)
+        const locale = ctx.get?.('locale')
+        if (locale) {
+          ctx.effect(() => locale.register(NS, { zh: EN, en: EN, ja: JA }), 'dsh-workspace-model: locale')
+          const bound = locale.bind(NS)
+          t = (key, params) => {
+            try {
+              const value = bound(key, params)
+              return value === key && EN[key] ? fill(EN[key], params) : value
+            } catch {
+              return fill(EN[key] ?? key, params)
+            }
+          }
+        }
+
         ctx.effect(
           () =>
             ctx.contextMenus.register({
               id: 'workspace-model',
               target: 'workspace',
               order: 150,
-              resolve: async (t: { path?: string } | null) =>
-                t?.path ? [{ id: 'workspace-model', label: 'Workspace model…', icon: { key: 'workspace-model' }, run: () => open(t.path!) }] : [],
+              resolve: async (workspace: { path?: string } | null, signal?: AbortSignal) => {
+                if (!workspace?.path) return []
+                let label = t('menu.title')
+                try {
+                  const body: State = await request(STATE_URL + encodeURIComponent(workspace.path) + '&catalog=0', {
+                    credentials: 'same-origin',
+                    signal,
+                  })
+                  const binding = body.binding ?? body.inherited?.binding ?? null
+                  if (binding) label = t('menu.bound', { provider: binding.provider, model: binding.model })
+                } catch {
+                  // The menu must still open when the binding cannot be read.
+                }
+                return [{ id: 'workspace-model', label, icon: { key: 'workspace-model' }, run: () => open(workspace.path!) }]
+              },
             }),
           'dsh-workspace-model: workspace menu',
         )
