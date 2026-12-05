@@ -32,18 +32,20 @@ Open a workspace's "..." menu, choose "Workspace model…", pick a model and opt
 | Session | Result |
 |---|---|
 | New, blank, top-level | Starts on the bound model |
+| Blank session already open when a binding is saved or cleared | Moves to the new binding, or back to the deployment default when the binding is cleared |
+| Resumed blank session | Starts on the binding current at resume time, even when it recorded an older model. In an unbound workspace it keeps the model it recorded |
 | Has history, or a subagent or fork | Unchanged |
-| Created with a model other than the deployment default | Unchanged |
+| New session created with a model other than the deployment default | Unchanged |
 | In a sub-directory of a bound workspace, including a git worktree created inside it | Uses the nearest bound ancestor |
 
 - A git worktree created outside the workspace directory is not covered.
 - Switching models inside a session does not change the binding.
-- Saving does not change sessions that are already open.
+- Saving moves the open blank sessions of the workspace and its sub-directories. Clearing returns only the sessions that held the old binding to the deployment default.
 - A binding whose model is no longer available is still applied, so the first request in that workspace fails until the binding is changed.
 
 ## Storage
 
-`$DSH_HOME/workspace-model/bindings.json`, keyed by absolute path with symlinks resolved. If the file cannot be read or parsed, saving fails and the file is left untouched. The plugin's `dataDir` setting moves it.
+`$DSH_HOME/workspace-model/bindings.json`, keyed by absolute path with symlinks resolved. The plugin reads the file on first use and caches it until the plugin reloads, so an edit or deletion made while it runs is not noticed. If the file cannot be read or parsed, saving fails, the file is left untouched, and the dialog reports that the bindings file could not be read. The plugin's `dataDir` setting moves it.
 
 ## Development
 

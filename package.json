@@ -40,7 +40,8 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node --test \"test/*.test.ts\""
+    "test": "tsc && node --test \"test/*.test.ts\"",
+    "prepublishOnly": "tsc"
   },
   "dsh": {
     "bundle": {
