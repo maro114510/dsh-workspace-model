@@ -409,6 +409,22 @@ test('a save leaves a session alone when a nearer binding still applies to it', 
   assert.deepEqual([nearer.selected, inherits.selected], [[], [BOUND]])
 })
 
+test('a failure while listing live sessions does not fail a save that already persisted the binding', async () => {
+  const env = await setup()
+  env.services.agents.list = () => {
+    throw new Error('closed')
+  }
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    const res = await env.save({ path: A, selection: BOUND })
+    assert.equal(res.status, 200)
+    assert.deepEqual((await env.state(A, { catalog: false })).binding, BOUND)
+    assert.equal(warn.mock.callCount(), 1)
+  } finally {
+    warn.mock.restore()
+  }
+})
+
 test('a session that cannot be moved neither fails the save nor blocks the others', async () => {
   const env = await setup()
   const broken = env.open(A)

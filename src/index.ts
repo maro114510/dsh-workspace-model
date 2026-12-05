@@ -296,7 +296,11 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
           }
         }
         await save(where, selection)
-        await retarget(before, await load())
+        try {
+          await retarget(before, await load())
+        } catch (e) {
+          warn(e) // the binding is already saved; moving the live blank sessions is best effort
+        }
         return json({ ok: true, path: where, binding: selection })
       },
     ],

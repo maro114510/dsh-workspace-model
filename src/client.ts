@@ -152,12 +152,17 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
 
     // The menu action opens the dialog by setting this path; the overlay component subscribes to it.
     let target: string | null = null
+    let lastFocus: HTMLElement | null = null
+    let menuFocus: HTMLElement | null = null
     let returnFocus: HTMLElement | null = null
     const listeners = new Set<() => void>()
     const open = (path: string | null) => {
       if (path !== null && target === null) {
         const active = document.activeElement
-        returnFocus = active && typeof (active as HTMLElement).focus === 'function' ? (active as HTMLElement) : null
+        // Prefer what was focused before the menu opened: the menu item itself is unmounted by now.
+        const back = lastFocus?.isConnected ? lastFocus : menuFocus ?? active
+        returnFocus = back && typeof (back as HTMLElement).focus === 'function' ? (back as HTMLElement) : null
+        menuFocus = null
       }
       target = path
       listeners.forEach((listener) => listener())
@@ -377,6 +382,8 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
       inject: ['slots', 'contextMenus'],
       apply(ctx: any) {
         target = null
+        lastFocus = null
+        menuFocus = null
         returnFocus = null
         t = (key, params) => fill(EN[key] ?? key, params)
         const locale = ctx.get?.('locale')
@@ -393,6 +400,19 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
           }
         }
 
+        // Remember the control that opened the menu so closing the dialog can return focus to it,
+        // after the menu item that carried the action is gone.
+        ctx.effect(() => {
+          const onFocusIn = (event: FocusEvent) => {
+            const element = event.target as HTMLElement | null
+            if (!element || element === document.body || typeof element.focus !== 'function') return
+            if (element.closest('[role="menu"]') || element.closest('.wsm-root')) return
+            lastFocus = element
+          }
+          document.addEventListener('focusin', onFocusIn)
+          return () => document.removeEventListener('focusin', onFocusIn)
+        }, 'dsh-workspace-model: focus memory')
+
         ctx.effect(
           () =>
             ctx.contextMenus.register({
@@ -401,6 +421,9 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
               order: 150,
               resolve: async (workspace: { path?: string } | null, signal?: AbortSignal) => {
                 if (!workspace?.path) return []
+                // This runs before the menu takes focus, so the trigger is still the active element.
+                const active = document.activeElement
+                menuFocus = active && active !== document.body && typeof (active as HTMLElement).focus === 'function' ? (active as HTMLElement) : null
                 let label = t('menu.title')
                 try {
                   const body: State = await request(STATE_URL + encodeURIComponent(workspace.path) + '&catalog=0', {
