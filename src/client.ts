@@ -51,7 +51,8 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
       'dialog.unavailable': '{model} (unavailable)',
       'dialog.unavailableEffort': '{effort} (unavailable)',
       'dialog.loading': 'Loading models…',
-      'dialog.empty': 'No models are available. Add a provider in Settings → Models.',
+      'dialog.empty': 'No models are available.',
+      'dialog.addProvider': 'Add a provider in Settings → Models.',
       'dialog.failures': 'Could not list models for {names}.',
       'dialog.loadFailed': 'Could not load models: {reason}',
       'dialog.saveFailed': 'Could not save: {reason}',
@@ -79,7 +80,8 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
       'dialog.unavailable': '{model}（使用不可）',
       'dialog.unavailableEffort': '{effort}（使用不可）',
       'dialog.loading': 'モデルを読み込み中…',
-      'dialog.empty': '使えるモデルがない。設定の「モデル」でプロバイダーを追加する。',
+      'dialog.empty': '使えるモデルがない。',
+      'dialog.addProvider': '設定の「モデル」でプロバイダーを追加する。',
       'dialog.failures': '{names}のモデル一覧を取得できなかった。',
       'dialog.loadFailed': 'モデルを読み込めなかった: {reason}',
       'dialog.saveFailed': '保存できなかった: {reason}',
@@ -197,6 +199,7 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
       const dialog: { current: HTMLDivElement | null } = React.useRef(null)
       const select: { current: HTMLSelectElement | null } = React.useRef(null)
       const previous: { current: HTMLElement | null } = React.useRef(returnFocus)
+      const saving: { current: AbortController | null } = React.useRef(null)
 
       React.useEffect(() => {
         let alive = true
@@ -225,6 +228,8 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
           controller.abort()
         }
       }, [path])
+
+      React.useEffect(() => () => saving.current?.abort(), [])
 
       React.useEffect(() => {
         dialog.current?.focus()
@@ -270,13 +275,19 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
       const inherited = state?.inherited ?? null
       const effective = state?.binding ?? inherited?.binding ?? null
       const effectiveChoice = effective ? effective.provider + SEP + effective.model : ''
+      const chosenStale = !!choice && !findModel(groups, choice)
       const unavailable = !!effective && !findModel(groups, effectiveChoice)
-      const dirty = choice !== initial.choice || effort !== initial.effort
-      const blocked = !state || busy || ((!!inherited || unavailable) && !dirty)
+      const modelChanged = choice !== initial.choice
+      const dirty = modelChanged || effort !== initial.effort
+      // A missing model only becomes savable by choosing another one; changing its effort alone would post a value the user did not pick.
+      const blocked = !state || busy || (chosenStale && !modelChanged) || (!!inherited && (!dirty || choice === ''))
       const efforts = findModel(groups, choice)?.efforts ?? []
 
       async function save() {
         if (blocked) return
+        saving.current?.abort()
+        const controller = new AbortController()
+        saving.current = controller
         setBusy(true)
         setError('')
         const [provider, model] = choice.split(SEP)
@@ -287,9 +298,13 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
             credentials: 'same-origin',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ path, selection }),
+            signal: controller.signal,
           })
+          if (controller.signal.aborted) return
+          saving.current = null
           open(null)
         } catch (e) {
+          if (controller.signal.aborted) return
           setBusy(false)
           setError(t('dialog.saveFailed', { reason: errorText(e) }))
         }
@@ -312,10 +327,15 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
           },
           h('h2', null, t('dialog.title')),
           h('div', { className: 'wsm-note' }, path),
-          inherited && h('div', { className: 'wsm-note', 'data-wsm': 'inherited' }, t('dialog.inherited', { path: inherited.path })),
+          inherited &&
+            h('div', { className: 'wsm-note', role: 'status', 'data-wsm': 'inherited' }, t('dialog.inherited', { path: inherited.path })),
           unavailable &&
             !inherited &&
-            h('div', { className: 'wsm-note', 'data-wsm': 'stale' }, t('dialog.stale', { model: effective!.provider + '/' + effective!.model })),
+            h(
+              'div',
+              { className: 'wsm-note', role: 'status', 'data-wsm': 'stale' },
+              t('dialog.stale', { model: effective!.provider + '/' + effective!.model }),
+            ),
           !state && !error && h('div', { className: 'wsm-note', role: 'status' }, t('dialog.loading')),
           state &&
             h(
@@ -332,7 +352,8 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
                     setEffort('')
                   },
                 },
-                h('option', { value: '' }, t('dialog.followDefault')),
+                // An inherited binding cannot be cleared from here: removing this workspace's (absent) entry would not stop the ancestor.
+                !inherited && h('option', { value: '' }, t('dialog.followDefault')),
                 ...groups.map((g) =>
                   h('optgroup', { key: g.id, label: g.name }, ...g.models.map((m) => h('option', { key: m.id, value: g.id + SEP + m.id }, m.name))),
                 ),
@@ -354,12 +375,18 @@ type State = { ok: boolean; binding: Binding | null; inherited?: Inherited; grou
                 effort && !efforts.some((x) => x.id === effort) && h('option', { value: effort }, t('dialog.unavailableEffort', { effort })),
               ),
             ),
-          state && groups.length === 0 && h('div', { className: 'wsm-note', role: 'status' }, t('dialog.empty')),
+          state &&
+            groups.length === 0 &&
+            h(
+              'div',
+              { className: 'wsm-note', role: 'status' },
+              t('dialog.empty') + (failures.length === 0 ? ' ' + t('dialog.addProvider') : ''),
+            ),
           state &&
             failures.length > 0 &&
             h(
               'div',
-              { className: 'wsm-note', 'data-wsm': 'failures' },
+              { className: 'wsm-note', role: 'status', 'data-wsm': 'failures' },
               t('dialog.failures', { names: failures.map((failure) => failure.name).join(', ') }),
             ),
           error && h('div', { className: 'wsm-error', role: 'alert' }, error),

@@ -171,6 +171,8 @@ test('a saved binding that left the catalog stays selected and cannot be saved u
   assert.equal(env.saveButton().disabled, true)
   await act(async () => env.saveButton().click())
   assert.equal(env.posts().length, 0)
+  await env.choose(env.selects()[1], '')
+  assert.equal(env.saveButton().disabled, true, 'an effort-only change does not make a missing model savable')
   await env.choose(env.selects()[0], '')
   assert.equal(env.saveButton().disabled, false)
   await act(async () => env.saveButton().click())
@@ -191,7 +193,9 @@ test('an inherited binding is shown with its ancestor and needs an explicit chan
   await env.open()
   const note = env.container.querySelector('[data-wsm=inherited]')!
   assert.match(note.textContent!, /\/work\/a/)
+  assert.equal(note.getAttribute('role'), 'status')
   assert.equal(env.selects()[0].value, 'p2\u0000m3')
+  assert.equal([...env.selects()[0].options].some((option) => option.value === ''), false, 'an inherited binding cannot be cleared here')
   assert.equal(env.selects()[1].value, 'high')
   assert.equal(env.saveButton().disabled, true)
   await env.choose(env.selects()[0], 'p1\u0000m1')
@@ -231,6 +235,16 @@ test('an empty catalog says so and names the providers that failed', async () =>
   await env.open()
   assert.match(env.container.textContent!, /Could not list models for P2/)
   assert.doesNotMatch(env.container.textContent!, /No models are available/)
+  assert.equal(env.container.querySelector('[data-wsm=failures]')!.getAttribute('role'), 'status')
+  await env.close()
+})
+
+test('when every provider failed, the name-them note replaces the add-provider advice', async () => {
+  const env = await mount({ state: { ok: true, binding: null, groups: [], failures: [{ id: 'p1', name: 'P1', reason: 'error' }] } })
+  await env.open()
+  assert.match(env.container.textContent!, /No models are available/)
+  assert.match(env.container.textContent!, /Could not list models for P1/)
+  assert.doesNotMatch(env.container.textContent!, /Add a provider/)
   await env.close()
 })
 
@@ -342,6 +356,28 @@ test('focus returns to the menu trigger even when a menu item had focus when the
   assert.equal(document.activeElement, opener)
   opener.remove()
   menu.remove()
+  await env.close()
+})
+
+test('closing the dialog aborts a pending save, and its late response does not close a new dialog', async () => {
+  let resolveSave: (value: Response) => void = () => {}
+  const pendingSave = new Promise<Response>((resolve) => (resolveSave = resolve))
+  const env = await mount({ save: pendingSave })
+  await env.open('/work/a')
+  await env.choose(env.selects()[0], 'p1\u0000m1')
+  await act(async () => env.saveButton().click())
+  const post = env.posts()[0]
+  assert.ok(post.init.signal instanceof AbortSignal)
+  assert.equal(post.init.signal.aborted, false)
+  await act(async () => env.cancelButton().click())
+  assert.equal(post.init.signal.aborted, true)
+  await env.open('/work/b')
+  assert.ok(env.container.querySelector('[role=dialog]'))
+  await act(async () => {
+    resolveSave(json({ ok: true }))
+    await new Promise((r) => setTimeout(r, 0))
+  })
+  assert.ok(env.container.querySelector('[role=dialog]'), 'the late save does not close the new dialog')
   await env.close()
 })
 
