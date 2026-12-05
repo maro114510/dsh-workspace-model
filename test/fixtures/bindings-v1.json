@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "bindings": {
+    "/work/a": { "provider": "p2", "model": "m3", "reasoningEffort": "high" },
+    "/work/legacy": { "provider": "p1", "model": "m2" }
+  }
+}

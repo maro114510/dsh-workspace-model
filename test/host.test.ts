@@ -41,7 +41,12 @@ async function setup(preset?: string, edit?: (services: Record<string, any>) => 
     services,
     dataDir,
     emit: (name: string) => listeners[name]?.({}),
-    state: (path: string) => call('/api/dsh-workspace-model/state?path=' + encodeURIComponent(path)).then((r: Response) => r.json()),
+    state: (path: string, options: { catalog?: boolean; method?: string } = {}) => {
+      const query = new URLSearchParams({ path })
+      if (options.catalog === false) query.set('catalog', '0')
+      return call('/api/dsh-workspace-model/state?' + query, options.method ? { method: options.method } : undefined).then((r: Response) => r.json())
+    },
+    head: (path: string) => call('/api/dsh-workspace-model/state?path=' + encodeURIComponent(path), { method: 'HEAD' }),
     save: (body: unknown) => call('/api/dsh-workspace-model/binding', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }) as Promise<Response>,
     /** An already-announced session: it reports the model it holds, the deployment default until one is selected. */
     open: (cwd: string, extra: { header?: object; boundary?: object; current?: object } = {}) => {
@@ -413,4 +418,185 @@ test('a session that cannot be moved neither fails the save nor blocks the other
   } finally {
     warn.mock.restore()
   }
+})
+
+test('state reports the nearest inherited binding and keeps an own binding unchanged', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  const inner = A + '/pkg/deep'
+  const inherited = await env.state(inner)
+  assert.equal(inherited.binding, null)
+  assert.deepEqual(inherited.inherited, { path: A, binding: BOUND })
+  const own = { provider: 'p1', model: 'm2' }
+  await env.save({ path: A + '/pkg', selection: own })
+  const state = await env.state(inner)
+  assert.deepEqual(state.binding, null)
+  assert.deepEqual(state.inherited, { path: A + '/pkg', binding: own })
+  const exact = await env.state(A + '/pkg')
+  assert.deepEqual(exact.binding, own)
+  assert.equal(exact.inherited, undefined)
+})
+
+test('a state request without the catalog lists no provider', async () => {
+  const env = await setup()
+  await env.save({ path: A, selection: BOUND })
+  const asked = countListings(env)
+  const state = await env.state(A, { catalog: false })
+  assert.deepEqual(asked, [])
+  assert.deepEqual(state.binding, BOUND)
+  assert.deepEqual(state.groups, [])
+})
+
+test('a HEAD request lists no provider', async () => {
+  const env = await setup()
+  const asked = countListings(env)
+  const res = await env.head(A)
+  assert.equal(res.status, 200)
+  assert.equal(res.body, null)
+  assert.deepEqual(asked, [])
+})
+
+test('state lists a provider that timed out or returned no models', async () => {
+  const env = await setup()
+  env.services.llm.listModels = (id: string) => (id === 'p1' ? new Promise(() => {}) : Promise.resolve([]))
+  const warn = mock.method(console, 'warn', () => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const pending = env.state(A).finally(() => (settled = true))
+    for (let i = 0; i < 200 && !settled; i++) {
+      await new Promise((r) => setImmediate(r))
+      mock.timers.tick(10_000)
+    }
+    const state = await pending
+    assert.deepEqual(state.groups, [])
+    assert.deepEqual(state.failures, [
+      { id: 'p1', name: 'P1', reason: 'timeout' },
+      { id: 'p2', name: 'P2', reason: 'empty' },
+    ])
+  } finally {
+    mock.timers.reset()
+    warn.mock.restore()
+  }
+})
+
+test('state lists a provider that failed', async () => {
+  const env = await setup()
+  env.services.llm.listModels = (id: string) => (id === 'p1' ? Promise.reject(new Error('down')) : Promise.resolve([{ id: 'm3', name: 'M3' }]))
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    const state = await env.state(A)
+    assert.deepEqual(state.groups.map((g: any) => g.id), ['p2'])
+    assert.deepEqual(state.failures, [{ id: 'p1', name: 'P1', reason: 'error' }])
+  } finally {
+    warn.mock.restore()
+  }
+})
+
+test('a save checks only the provider the user chose', async () => {
+  const env = await setup()
+  env.services.llm.listModels = (id: string) => (id === 'p1' ? new Promise(() => {}) : Promise.resolve([{ id: 'm3', name: 'M3' }]))
+  const asked = countListings(env)
+  const res = await env.save({ path: A, selection: BOUND })
+  assert.equal(res.status, 200)
+  assert.deepEqual(asked, ['p2'])
+})
+
+test('a save whose chosen provider times out reports a distinct code', async () => {
+  const env = await setup()
+  env.services.llm.listModels = (id: string) => (id === 'p2' ? new Promise(() => {}) : Promise.resolve([{ id: 'm1', name: 'M1' }]))
+  const warn = mock.method(console, 'warn', () => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const pending = env.save({ path: A, selection: BOUND }).finally(() => (settled = true))
+    for (let i = 0; i < 200 && !settled; i++) {
+      await new Promise((r) => setImmediate(r))
+      mock.timers.tick(10_000)
+    }
+    const res = await pending
+    assert.equal(res.status, 504)
+    assert.equal((await res.json()).error, 'provider-timeout')
+  } finally {
+    mock.timers.reset()
+    warn.mock.restore()
+  }
+})
+
+test('a one-off model-info failure does not reject a save that carries the stored effort', async () => {
+  const env = await setup()
+  let failed = false
+  const resolve = env.services.llm.resolveModelInfo
+  env.services.llm.resolveModelInfo = async (provider: string, model: string) => {
+    if (model === 'm3' && !failed) {
+      failed = true
+      throw new Error('flaky')
+    }
+    return resolve(provider, model)
+  }
+  const res = await env.save({ path: A, selection: BOUND })
+  assert.equal(res.status, 200)
+  assert.deepEqual((await env.state(A, { catalog: false })).binding, BOUND)
+})
+
+test('a stored effort survives when model information stays unavailable', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: BOUND } })
+  const env = await setup(preset, (services) => {
+    services.llm.resolveModelInfo = async () => {
+      throw new Error('down')
+    }
+  })
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    const res = await env.save({ path: A, selection: BOUND })
+    assert.equal(res.status, 200)
+  } finally {
+    warn.mock.restore()
+  }
+})
+
+test('a timed-out provider has its model-info lookups aborted', async () => {
+  const env = await setup()
+  const signals: { provider: string; signal?: AbortSignal }[] = []
+  env.services.llm.resolveModelInfo = (provider: string, _model: string, signal?: AbortSignal) => {
+    signals.push({ provider, signal })
+    return provider === 'p1' ? new Promise(() => {}) : Promise.resolve({})
+  }
+  const warn = mock.method(console, 'warn', () => {})
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    let settled = false
+    const pending = env.state(A).finally(() => (settled = true))
+    for (let i = 0; i < 200 && !settled; i++) {
+      await new Promise((r) => setImmediate(r))
+      mock.timers.tick(10_000)
+    }
+    await pending
+    assert.ok(signals.filter((s) => s.provider === 'p1').every((s) => s.signal?.aborted))
+    assert.ok(signals.filter((s) => s.provider === 'p2').every((s) => !s.signal?.aborted))
+  } finally {
+    mock.timers.reset()
+    warn.mock.restore()
+  }
+})
+
+test('a corrupt bindings file is reported with its own code and names the file', async () => {
+  const env = await setup('{"bindings": {"/work/a": ')
+  const state = await env.state(A)
+  assert.equal(state.ok, false)
+  assert.equal(state.error, 'bindings-unreadable')
+  assert.match(state.message, /bindings\.json/)
+  const res = await env.save({ path: A, selection: BOUND })
+  assert.equal(res.status, 500)
+  assert.equal((await res.json()).error, 'bindings-unreadable')
+})
+
+test('a bindings file in the released format loads and is preserved when another path is saved', async () => {
+  const fixture = await readFile(new URL('./fixtures/bindings-v1.json', import.meta.url), 'utf8')
+  const env = await setup(fixture)
+  assert.deepEqual((await env.state(A)).binding, BOUND)
+  assert.equal((await env.save({ path: '/work/c', selection: DEFAULT })).status, 200)
+  const bindings = JSON.parse(await readFile(join(env.dataDir, 'bindings.json'), 'utf8')).bindings
+  assert.deepEqual(bindings[A], BOUND)
+  assert.deepEqual(bindings['/work/legacy'], { provider: 'p1', model: 'm2' })
 })
