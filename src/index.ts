@@ -18,15 +18,26 @@ const BINDING = '/api/dsh-workspace-model/binding'
 
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
-const fail = (status: number, error: string) => json({ ok: false, error, message: error }, status)
+const fail = (status: number, error: string, message = error) => json({ ok: false, error, message }, status)
 
 const CATALOG_TIMEOUT_MS = 10_000
 const CATALOG_TTL_MS = 10 * 60_000
-const within = <T>(work: Promise<T>, ms: number, message: string) =>
+class TimeoutError extends Error {
+  override name = 'TimeoutError'
+}
+const within = <T>(work: Promise<T>, ms: number, message: string, abort?: AbortController) =>
   new Promise<T>((ok, ng) => {
-    const timer = setTimeout(() => ng(new Error(message)), ms)
+    const timer = setTimeout(() => {
+      abort?.abort()
+      ng(new TimeoutError(message))
+    }, ms)
     work.then(ok, ng).finally(() => clearTimeout(timer))
   })
+
+interface ModelRow { id: string; name: string; efforts: { id: string; name: string }[] }
+interface Group { id: string; name: string; models: ModelRow[] }
+interface Failure { id: string; name: string; reason: 'timeout' | 'error' | 'empty' }
+interface ProviderResult { group: Group | null; failure?: Failure }
 
 const same = (a?: Selection | null, b?: Selection | null) =>
   a?.provider === b?.provider && a?.model === b?.model && (a?.reasoningEffort ?? '') === (b?.reasoningEffort ?? '')
@@ -58,7 +69,11 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
         },
         (e) => (e.code === 'ENOENT' ? {} : Promise.reject(e)),
       )
-      .catch((e) => ((loaded = null), Promise.reject(e))))
+      .catch((e) => {
+        loaded = null
+        const error = new Error(`The bindings file ${file} could not be read`, { cause: e })
+        return Promise.reject(Object.assign(error, { code: 'bindings-unreadable' }))
+      }))
 
   let queue: Promise<unknown> = Promise.resolve()
   const save = (path: string, selection: Selection | null): Promise<void> => {
@@ -86,12 +101,13 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   }
 
   /** The binding on the path or its nearest ancestor, so git worktrees and sub-directories inherit it. */
-  const nearest = (table: Table, dir: string): Selection | null => {
+  const nearestWithPath = (table: Table, dir: string): { path: string; binding: Selection } | null => {
     for (let d = dir; ; d = dirname(d)) {
-      if (table[d]) return table[d]
+      if (table[d]) return { path: d, binding: table[d] }
       if (dirname(d) === d) return null
     }
   }
+  const nearest = (table: Table, dir: string): Selection | null => nearestWithPath(table, dir)?.binding ?? null
   async function find(path: string): Promise<Selection | null> {
     return nearest(await load(), await canonical(path))
   }
@@ -117,66 +133,101 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     }
   }
 
-  /** Each provider's group is shared by every request, including ones that arrive while it is still being listed. */
-  const listed = new Map<string, { group: Promise<any>; until?: number }>()
+  /** Each provider's result is shared by every request, including ones that arrive while it is still being listed. */
+  const listed = new Map<string, { result: Promise<ProviderResult>; until?: number }>()
   ctx.effect(() => ctx.on('llm/adapters-updated', () => listed.clear()), ID + ': llm/adapters-updated')
 
-  /** Providers are listed in parallel, each bounded, so one slow or hung provider cannot stall the whole dialog. */
-  async function catalog() {
+  const effortsOf = (info: any) =>
+    (info?.reasoning?.efforts ?? []).map((e: any) => ({ id: String(e.id), name: String(e.name ?? e.id) }))
+
+  /** A one-off model-info failure must not strip the effort choices that a later save relies on. */
+  async function resolveInfo(llm: any, provider: string, model: string, signal?: AbortSignal) {
+    try {
+      return await llm.resolveModelInfo(provider, model, signal)
+    } catch (e) {
+      if (signal?.aborted) throw e
+      return llm.resolveModelInfo(provider, model, signal)
+    }
+  }
+
+  /** One provider's listing, bounded and cancellable; a failure is returned rather than hidden from the state. */
+  function providerResult(p: any): Promise<ProviderResult> {
+    const hit = listed.get(p.id)
+    if (hit && (hit.until === undefined || Date.now() < hit.until)) return hit.result
     const llm = ctx.get('llm')
-    const groups = await Promise.all(
-      (llm?.listProviders?.() ?? []).map((p: any) => {
-        const hit = listed.get(p.id)
-        if (hit && (hit.until === undefined || Date.now() < hit.until)) return hit.group
-        const group = within(
-          (async () => {
-            const models = await Promise.all(
-              (await llm.listModels(p.id)).map(async (m: any) => {
-                const info = await llm.resolveModelInfo(p.id, m.id).catch(() => undefined)
-                const efforts = (info?.reasoning?.efforts ?? []).map((e: any) => ({ id: String(e.id), name: String(e.name ?? e.id) }))
-                return { id: m.id, name: m.name ?? m.id, efforts }
-              }),
-            )
-            return models.length ? { id: p.id, name: p.name ?? p.id, models } : null
-          })(),
-          CATALOG_TIMEOUT_MS,
-          `provider ${p.id} did not list its models in time`,
-        ).catch((e) => {
-          warn(e) // one provider failing must not hide the others
-          return null
-        })
-        const entry: { group: Promise<any>; until?: number } = { group }
-        listed.set(p.id, entry)
-        group.then((g) => {
-          if (g) entry.until = Date.now() + CATALOG_TTL_MS
-          else if (listed.get(p.id) === entry) listed.delete(p.id)
-        })
-        return group
-      }),
+    const abort = new AbortController()
+    const result = within(
+      (async () => {
+        const models = await Promise.all(
+          (await llm.listModels(p.id)).map(async (m: any): Promise<ModelRow> => {
+            let info: any
+            try {
+              info = await resolveInfo(llm, p.id, m.id, abort.signal)
+            } catch (e) {
+              if (abort.signal.aborted) throw e
+              warn(e)
+            }
+            return { id: m.id, name: m.name ?? m.id, efforts: effortsOf(info) }
+          }),
+        )
+        return models.length ? { id: p.id, name: p.name ?? p.id, models } : null
+      })(),
+      CATALOG_TIMEOUT_MS,
+      `provider ${p.id} did not list its models in time`,
+      abort,
+    ).then(
+      (group): ProviderResult => ({ group, ...(group ? {} : { failure: { id: p.id, name: p.name ?? p.id, reason: 'empty' } }) }),
+      (e): ProviderResult => {
+        warn(e) // one provider failing must not hide the others
+        return { group: null, failure: { id: p.id, name: p.name ?? p.id, reason: e instanceof TimeoutError ? 'timeout' : 'error' } }
+      },
     )
-    return groups.filter((g) => g !== null)
+    const entry: { result: Promise<ProviderResult>; until?: number } = { result }
+    listed.set(p.id, entry)
+    result.then((r) => {
+      if (r.failure) {
+        if (listed.get(p.id) === entry) listed.delete(p.id)
+      } else entry.until = Date.now() + CATALOG_TTL_MS
+    })
+    return result
+  }
+
+  /** Providers are listed in parallel, each bounded, so one slow or hung provider cannot stall the whole dialog. */
+  async function catalog(): Promise<{ groups: Group[]; failures: Failure[] }> {
+    const providers: any[] = ctx.get('llm')?.listProviders?.() ?? []
+    const results = await Promise.all(providers.map(providerResult))
+    return {
+      groups: results.flatMap((r) => (r.group ? [r.group] : [])),
+      failures: results.flatMap((r) => (r.failure ? [r.failure] : [])),
+    }
   }
 
   const isTopLevel = (s: any) => s?.header && s.header.parentSession === undefined && s.header.origin !== 'subagent' && s.header.isSeeded !== true
+  /** Without a readable boundary the session cannot be shown to be blank, so it is left alone. */
   const isBlank = (s: any) => {
-    const boundary = ctx.get('agents')?.turnBoundaryOf?.(s)
-    return !boundary || (boundary.openTurnStartSeq == null && !boundary.lastTurn)
+    const agents = ctx.get('agents')
+    if (typeof agents?.turnBoundaryOf !== 'function') return false
+    const boundary = agents.turnBoundaryOf(s)
+    return !!boundary && boundary.openTurnStartSeq == null && !boundary.lastTurn
   }
-  /** A creator that picked a model other than the deployment default keeps its choice. */
+  /** A creator that picked a model other than the deployment default keeps its choice; an unknown default counts as one. */
   const hasExplicitRoute = (agent: any) => {
     const current = selectionOf(agent.model.current?.())
     const fallback = selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
-    return !!current && !!fallback && !same(current, fallback)
+    if (!fallback) return true
+    return !!current && !same(current, fallback)
   }
 
   ctx.effect(
     () =>
-      ctx.on('agent/created', async ({ agent }: any) => {
+      ctx.on('agent/created', async ({ agent, source }: any) => {
         try {
           const session = agent?.session
           const cwd = session?.header?.cwd
           if (typeof cwd !== 'string' || typeof agent.model?.select !== 'function') return
-          if (!isTopLevel(session) || !isBlank(session) || hasExplicitRoute(agent)) return
+          if (!isTopLevel(session) || !isBlank(session)) return
+          // A resumed blank session records the model it held before; the binding current at resume time wins.
+          if (source !== 'resume' && hasExplicitRoute(agent)) return
           const selection = await find(cwd)
           if (selection) agent.model.select(selection)
         } catch (e) {
@@ -191,10 +242,23 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
       STATE,
       ['GET', 'HEAD'],
       async (req) => {
-        const path = new URL(req.url).searchParams.get('path') ?? ''
+        const url = new URL(req.url)
+        const path = url.searchParams.get('path') ?? ''
         if (!isAbsolute(path)) return fail(400, 'invalid-path')
         const where = await canonical(path)
-        return json({ ok: true, path: where, binding: (await load())[where] ?? null, groups: await catalog() })
+        const table = await load()
+        const own = table[where] ?? null
+        const inherited = own ? null : nearestWithPath(table, where)
+        // The menu entry only needs the binding; HEAD and catalog=0 must not start a provider listing.
+        const built = req.method === 'HEAD' || url.searchParams.get('catalog') === '0' ? { groups: [], failures: [] } : await catalog()
+        return json({
+          ok: true,
+          path: where,
+          binding: own,
+          ...(inherited ? { inherited } : {}),
+          groups: built.groups,
+          failures: built.failures,
+        })
       },
     ],
     [
@@ -204,15 +268,47 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
         const body = await req.json().catch(() => null)
         if (!body || !isAbsolute(String(body.path ?? ''))) return fail(400, 'invalid-path')
         const selection = body.selection == null ? null : selectionOf(body.selection)
-        if (body.selection != null) {
-          const model = (await catalog()).find((g) => g.id === selection?.provider)?.models.find((m: any) => m.id === selection?.model)
-          if (!selection || !model) return fail(400, 'model-unavailable')
-          if (selection.reasoningEffort && !model.efforts.some((e: any) => e.id === selection.reasoningEffort)) return fail(400, 'effort-unavailable')
-        }
         const where = await canonical(body.path)
         const before = await load()
+        if (body.selection != null) {
+          if (!selection) return fail(400, 'model-unavailable')
+          const llm = ctx.get('llm')
+          const provider = (llm?.listProviders?.() ?? []).find((p: any) => p.id === selection.provider)
+          if (!provider) return fail(400, 'model-unavailable')
+          // Only the chosen provider is listed, so an unrelated slow provider cannot delay the save.
+          const result = await providerResult(provider)
+          if (result.failure?.reason === 'timeout') return fail(504, 'provider-timeout')
+          const model = result.group?.models.find((m) => m.id === selection.model)
+          if (!model) return fail(400, 'model-unavailable')
+          if (selection.reasoningEffort) {
+            let efforts = model.efforts
+            if (!efforts.length) {
+              const abort = new AbortController()
+              try {
+                // The save path needs the same bound and cancellation as the catalog path.
+                const info = await within(
+                  resolveInfo(llm, provider.id, model.id, abort.signal),
+                  CATALOG_TIMEOUT_MS,
+                  `provider ${provider.id} did not answer in time`,
+                  abort,
+                )
+                efforts = effortsOf(info)
+              } catch {
+                // The list may have been built while the provider was flaky. Accept only the effective
+                // stored selection, so a newly picked effort is never saved without validation.
+                if (!same(nearest(before, where), selection)) return fail(503, 'model-info-unavailable')
+                efforts = [{ id: selection.reasoningEffort, name: selection.reasoningEffort }]
+              }
+            }
+            if (!efforts.some((e) => e.id === selection.reasoningEffort)) return fail(400, 'effort-unavailable')
+          }
+        }
         await save(where, selection)
-        await retarget(before, await load())
+        try {
+          await retarget(before, await load())
+        } catch (e) {
+          warn(e) // the binding is already saved; moving the live blank sessions is best effort
+        }
         return json({ ok: true, path: where, binding: selection })
       },
     ],
@@ -232,6 +328,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
                 return req.method === 'HEAD' ? new Response(null, { status: res.status, headers: res.headers }) : res
               } catch (e) {
                 warn(e)
+                if ((e as any)?.code === 'bindings-unreadable') return fail(500, 'bindings-unreadable', (e as Error).message)
                 return fail(500, 'internal-error')
               }
             },
