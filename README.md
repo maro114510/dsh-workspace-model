@@ -9,6 +9,14 @@ Modelled on [lwlwilliam/dsh-plugin-bind-workspace-model](https://github.com/lwlw
 
 ## Install
 
+From npm:
+
+```bash
+dsh plugin --profile web add dsh-workspace-model
+```
+
+From the git repository:
+
 ```bash
 dsh plugin --profile web add github:maro114510/dsh-workspace-model
 ```
