@@ -213,6 +213,13 @@ test('a symlinked path and its real path share one binding', async () => {
 })
 
 
+/** Resolve when the code under test has reached the operation whose timeout the test advances. */
+function deferred() {
+  let resolve: () => void = () => {}
+  const promise = new Promise<void>((done) => (resolve = done))
+  return { promise, resolve }
+}
+
 test('providers are listed in parallel', async () => {
   const env = await setup()
   env.services.llm.listModels = (id: string) => new Promise((ok) => setTimeout(() => ok([{ id: 'm' + id, name: id }]), 100))
@@ -223,17 +230,19 @@ test('providers are listed in parallel', async () => {
 
 test('a provider that never answers is dropped after the timeout and the others remain', async () => {
   const env = await setup()
-  env.services.llm.listModels = (id: string) => (id === 'p1' ? new Promise(() => {}) : Promise.resolve([{ id: 'm3', name: 'M3' }]))
+  const reached = deferred()
+  env.services.llm.listModels = (id: string) => {
+    if (id !== 'p1') return Promise.resolve([{ id: 'm3', name: 'M3' }])
+    reached.resolve()
+    return new Promise(() => {})
+  }
   const warn = mock.method(console, 'warn', () => {})
   mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    let settled = false
-    const pending = env.state(A).finally(() => (settled = true))
-    // The timeout is armed after real file I/O, so advance the clock until the request settles.
-    for (let i = 0; i < 200 && !settled; i++) {
-      await new Promise((r) => setImmediate(r))
-      mock.timers.tick(10_000)
-    }
+    const pending = env.state(A)
+    await reached.promise
+    await new Promise((r) => setImmediate(r))
+    mock.timers.tick(10_000)
     const state = await pending
     assert.deepEqual(state.groups.map((g: any) => g.id), ['p2'])
     assert.match(String(warn.mock.calls[0].arguments[0]), /p1 did not list/)
@@ -316,21 +325,24 @@ test('a provider that returned no models or failed is listed again on the next r
 test('a provider that timed out is listed again on the next request', async () => {
   const env = await setup()
   let hangs = true
+  const reached = deferred()
   const asked: string[] = []
   env.services.llm.listModels = (id: string) => {
     asked.push(id)
-    if (id === 'p1' && hangs) return (hangs = false), new Promise(() => {})
+    if (id === 'p1' && hangs) {
+      hangs = false
+      reached.resolve()
+      return new Promise(() => {})
+    }
     return Promise.resolve([{ id: 'm' + id, name: id }])
   }
   const warn = mock.method(console, 'warn', () => {})
   mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    let settled = false
-    const pending = env.state(A).finally(() => (settled = true))
-    for (let i = 0; i < 200 && !settled; i++) {
-      await new Promise((r) => setImmediate(r))
-      mock.timers.tick(10_000)
-    }
+    const pending = env.state(A)
+    await reached.promise
+    await new Promise((r) => setImmediate(r))
+    mock.timers.tick(10_000)
     assert.deepEqual((await pending).groups.map((g: any) => g.id), ['p2'])
     assert.deepEqual((await env.state(A)).groups.map((g: any) => g.id), ['p1', 'p2'])
     assert.deepEqual(asked, ['p1', 'p2', 'p1'])
@@ -492,16 +504,19 @@ test('a HEAD request lists no provider', async () => {
 
 test('state lists a provider that timed out or returned no models', async () => {
   const env = await setup()
-  env.services.llm.listModels = (id: string) => (id === 'p1' ? new Promise(() => {}) : Promise.resolve([]))
+  const reached = deferred()
+  env.services.llm.listModels = (id: string) => {
+    if (id !== 'p1') return Promise.resolve([])
+    reached.resolve()
+    return new Promise(() => {})
+  }
   const warn = mock.method(console, 'warn', () => {})
   mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    let settled = false
-    const pending = env.state(A).finally(() => (settled = true))
-    for (let i = 0; i < 200 && !settled; i++) {
-      await new Promise((r) => setImmediate(r))
-      mock.timers.tick(10_000)
-    }
+    const pending = env.state(A)
+    await reached.promise
+    await new Promise((r) => setImmediate(r))
+    mock.timers.tick(10_000)
     const state = await pending
     assert.deepEqual(state.groups, [])
     assert.deepEqual(state.failures, [
@@ -538,16 +553,19 @@ test('a save checks only the provider the user chose', async () => {
 
 test('a save whose chosen provider times out reports a distinct code', async () => {
   const env = await setup()
-  env.services.llm.listModels = (id: string) => (id === 'p2' ? new Promise(() => {}) : Promise.resolve([{ id: 'm1', name: 'M1' }]))
+  const reached = deferred()
+  env.services.llm.listModels = (id: string) => {
+    if (id !== 'p2') return Promise.resolve([{ id: 'm1', name: 'M1' }])
+    reached.resolve()
+    return new Promise(() => {})
+  }
   const warn = mock.method(console, 'warn', () => {})
   mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    let settled = false
-    const pending = env.save({ path: A, selection: BOUND }).finally(() => (settled = true))
-    for (let i = 0; i < 200 && !settled; i++) {
-      await new Promise((r) => setImmediate(r))
-      mock.timers.tick(10_000)
-    }
+    const pending = env.save({ path: A, selection: BOUND })
+    await reached.promise
+    await new Promise((r) => setImmediate(r))
+    mock.timers.tick(10_000)
     const res = await pending
     assert.equal(res.status, 504)
     assert.equal((await res.json()).error, 'provider-timeout')
@@ -591,24 +609,25 @@ test('a stored effort survives when model information stays unavailable', async 
 
 test('a model-info lookup during a save is bounded and does not hang the request', async () => {
   const preset = JSON.stringify({ version: 1, bindings: { [A]: BOUND } })
+  const reached = deferred()
   let calls = 0
   const env = await setup(preset, (services) => {
     services.llm.resolveModelInfo = async (_provider: string, model: string) => {
       if (model !== 'm3') return {}
       calls++
-      return calls === 1 ? {} : new Promise(() => {})
+      if (calls === 1) return {}
+      reached.resolve()
+      return new Promise(() => {})
     }
   })
   await env.state(A) // cache the provider with an empty effort list for m3
   const warn = mock.method(console, 'warn', () => {})
   mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    let settled = false
-    const pending = env.save({ path: A, selection: BOUND }).finally(() => (settled = true))
-    for (let i = 0; i < 200 && !settled; i++) {
-      await new Promise((r) => setImmediate(r))
-      mock.timers.tick(10_000)
-    }
+    const pending = env.save({ path: A, selection: BOUND })
+    await reached.promise
+    await new Promise((r) => setImmediate(r))
+    mock.timers.tick(10_000)
     const res = await pending
     assert.equal(res.status, 200)
   } finally {
@@ -636,20 +655,21 @@ test('a stored effort inherited from an ancestor is accepted when model informat
 
 test('a timed-out provider has its model-info lookups aborted', async () => {
   const env = await setup()
+  const reached = deferred()
   const signals: { provider: string; signal?: AbortSignal }[] = []
   env.services.llm.resolveModelInfo = (provider: string, _model: string, signal?: AbortSignal) => {
     signals.push({ provider, signal })
-    return provider === 'p1' ? new Promise(() => {}) : Promise.resolve({})
+    if (provider !== 'p1') return Promise.resolve({})
+    reached.resolve()
+    return new Promise(() => {})
   }
   const warn = mock.method(console, 'warn', () => {})
   mock.timers.enable({ apis: ['setTimeout'] })
   try {
-    let settled = false
-    const pending = env.state(A).finally(() => (settled = true))
-    for (let i = 0; i < 200 && !settled; i++) {
-      await new Promise((r) => setImmediate(r))
-      mock.timers.tick(10_000)
-    }
+    const pending = env.state(A)
+    await reached.promise
+    await new Promise((r) => setImmediate(r))
+    mock.timers.tick(10_000)
     await pending
     assert.ok(signals.filter((s) => s.provider === 'p1').every((s) => s.signal?.aborted))
     assert.ok(signals.filter((s) => s.provider === 'p2').every((s) => !s.signal?.aborted))
