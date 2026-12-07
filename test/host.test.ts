@@ -322,6 +322,33 @@ test('a provider that returned no models or failed is listed again on the next r
   }
 })
 
+test('a provider whose model information failed is listed again instead of cached without its efforts', async () => {
+  const env = await setup()
+  let down = true
+  env.services.llm.resolveModelInfo = async (_provider: string, model: string) => {
+    if (model !== 'm3') return {}
+    if (down) throw new Error('flaky')
+    return { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }
+  }
+  const asked = countListings(env)
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    // Both lookup attempts fail: the rows are still usable, but empty efforts are not the model's answer.
+    const first = await env.state(A)
+    assert.deepEqual(first.groups.map((g: any) => g.id), ['p1', 'p2'])
+    assert.deepEqual(first.groups[1].models[0].efforts, [])
+    down = false
+    const second = await env.state(A)
+    assert.deepEqual(second.groups[1].models[0].efforts.map((e: any) => e.id), ['low', 'high'])
+    assert.deepEqual(asked, ['p1', 'p2', 'p2'], 'only the provider with incomplete information is listed again')
+    const third = await env.state(A)
+    assert.deepEqual(third.groups[1].models[0].efforts.map((e: any) => e.id), ['low', 'high'])
+    assert.deepEqual(asked, ['p1', 'p2', 'p2'], 'the completed listing is reused')
+  } finally {
+    warn.mock.restore()
+  }
+})
+
 test('a provider that timed out is listed again on the next request', async () => {
   const env = await setup()
   let hangs = true

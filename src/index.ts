@@ -37,7 +37,7 @@ const within = <T>(work: Promise<T>, ms: number, message: string, abort?: AbortC
 interface ModelRow { id: string; name: string; efforts: { id: string; name: string }[] }
 interface Group { id: string; name: string; models: ModelRow[] }
 interface Failure { id: string; name: string; reason: 'timeout' | 'error' | 'empty' }
-interface ProviderResult { group: Group | null; failure?: Failure }
+interface ProviderResult { group: Group | null; failure?: Failure; incomplete?: boolean }
 
 const same = (a?: Selection | null, b?: Selection | null) =>
   a?.provider === b?.provider && a?.model === b?.model && (a?.reasoningEffort ?? '') === (b?.reasoningEffort ?? '')
@@ -158,6 +158,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     const abort = new AbortController()
     const result = within(
       (async () => {
+        let complete = true
         const models = await Promise.all(
           (await llm.listModels(p.id)).map(async (m: any): Promise<ModelRow> => {
             let info: any
@@ -165,18 +166,22 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
               info = await resolveInfo(llm, p.id, m.id, abort.signal)
             } catch (e) {
               if (abort.signal.aborted) throw e
+              complete = false
               warn(e)
             }
             return { id: m.id, name: m.name ?? m.id, efforts: effortsOf(info) }
           }),
         )
-        return models.length ? { id: p.id, name: p.name ?? p.id, models } : null
+        return models.length ? { group: { id: p.id, name: p.name ?? p.id, models }, complete } : null
       })(),
       CATALOG_TIMEOUT_MS,
       `provider ${p.id} did not list its models in time`,
       abort,
     ).then(
-      (group): ProviderResult => ({ group, ...(group ? {} : { failure: { id: p.id, name: p.name ?? p.id, reason: 'empty' } }) }),
+      (built): ProviderResult =>
+        built
+          ? { group: built.group, ...(built.complete ? {} : { incomplete: true }) }
+          : { group: null, failure: { id: p.id, name: p.name ?? p.id, reason: 'empty' } },
       (e): ProviderResult => {
         warn(e) // one provider failing must not hide the others
         return { group: null, failure: { id: p.id, name: p.name ?? p.id, reason: e instanceof TimeoutError ? 'timeout' : 'error' } }
@@ -185,7 +190,9 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     const entry: { result: Promise<ProviderResult>; until?: number } = { result }
     listed.set(p.id, entry)
     result.then((r) => {
-      if (r.failure) {
+      // Usable rows still reach this request, but metadata that missed its one retry must not be
+      // remembered for the whole TTL; the next request asks the provider again.
+      if (r.failure || r.incomplete) {
         if (listed.get(p.id) === entry) listed.delete(p.id)
       } else entry.until = Date.now() + CATALOG_TTL_MS
     })
