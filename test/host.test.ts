@@ -40,7 +40,7 @@ async function setup(preset?: string, edit?: (services: Record<string, any>) => 
   return {
     services,
     dataDir,
-    emit: (name: string) => listeners[name]?.({}),
+    emit: (name: string, payload: any = {}) => listeners[name]?.(payload),
     state: (path: string, options: { catalog?: boolean; method?: string } = {}) => {
       const query = new URLSearchParams({ path })
       if (options.catalog === false) query.set('catalog', '0')
@@ -203,6 +203,17 @@ test('a stored binding is not applied when its provider cannot be listed', async
   } finally {
     warn.mock.restore()
   }
+})
+
+test('a model-list update makes the next session validate against the new list', async () => {
+  let models = [{ id: 'm3', name: 'M3' }]
+  const env = await setup(JSON.stringify({ version: 1, bindings: { [A]: { provider: 'p2', model: 'm3' } } }), (services) => {
+    services.llm.listModels = async () => models
+  })
+  assert.deepEqual(await env.create(A), [{ provider: 'p2', model: 'm3' }])
+  models = []
+  await env.emit('llm/models-updated', 'p2')
+  assert.deepEqual(await env.create(A), [DEFAULT])
 })
 
 test('a saved binding is persisted, reported by state, and reloaded by a new instance', async () => {
