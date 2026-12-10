@@ -49,7 +49,7 @@ Open a workspace's "..." menu, choose "Workspace model…", pick a model and opt
 - A git worktree created outside the workspace directory is not covered.
 - Switching models inside a session does not change the binding.
 - Saving moves the open blank sessions of the workspace and its sub-directories that follow the deployment default or held the old binding. A model picked by hand in a blank session is kept. Clearing moves the sessions that held the cleared binding to the nearest remaining binding, or to the deployment default when none remains.
-- A saved binding the route no longer offers is not forced on a new session. A model missing from its provider falls back to the deployment default, and an effort the model no longer lists is dropped. The saved file keeps the binding as the owner left it.
+- A saved binding the route no longer offers is not forced on a new session. A model missing from its provider falls back to the deployment default, and so does a binding whose provider cannot be listed. An effort the model no longer lists is dropped, and so is one whose list cannot be read. The saved file keeps the binding as the owner left it.
 
 ## Storage
 
