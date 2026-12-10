@@ -136,6 +136,7 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
   /** Each provider's result is shared by every request, including ones that arrive while it is still being listed. */
   const listed = new Map<string, { result: Promise<ProviderResult>; until?: number }>()
   ctx.effect(() => ctx.on('llm/adapters-updated', () => listed.clear()), ID + ': llm/adapters-updated')
+  ctx.effect(() => ctx.on('llm/models-updated', (provider: string) => listed.delete(provider)), ID + ': llm/models-updated')
 
   const effortsOf = (info: any) =>
     (info?.reasoning?.efforts ?? []).map((e: any) => ({ id: String(e.id), name: String(e.name ?? e.id) }))
@@ -225,6 +226,23 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
     return !!current && !same(current, fallback)
   }
 
+  /**
+   * The stored selection as the route currently offers it: an effort the model no longer lists is
+   * dropped, and a model or provider that is gone returns null for the caller to fall back.
+   */
+  async function offered(selection: Selection): Promise<Selection | null> {
+    const llm = ctx.get('llm')
+    const provider = (llm?.listProviders?.() ?? []).find((p: any) => p.id === selection.provider)
+    if (!provider) return null
+    const result = await providerResult(provider)
+    const model = result.group?.models.find((m) => m.id === selection.model)
+    if (!model) return null
+    if (selection.reasoningEffort && !model.efforts.some((e) => e.id === selection.reasoningEffort)) {
+      return { provider: selection.provider, model: selection.model }
+    }
+    return selection
+  }
+
   ctx.effect(
     () =>
       ctx.on('agent/created', async ({ agent, source }: any) => {
@@ -236,7 +254,10 @@ export function apply(ctx: any, config: { dataDir?: string } = {}): void {
           // A resumed blank session records the model it held before; the binding current at resume time wins.
           if (source !== 'resume' && hasExplicitRoute(agent)) return
           const selection = await find(cwd)
-          if (selection) agent.model.select(selection)
+          if (!selection) return
+          // A binding the route no longer offers must not reach the session; the default is the safe fallback.
+          const target = (await offered(selection)) ?? selectionOf(ctx.get('agentDefaultModel')?.currentSelection?.())
+          if (target) agent.model.select(target)
         } catch (e) {
           warn(e)
         }

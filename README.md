@@ -39,7 +39,7 @@ Open a workspace's "..." menu, choose "Workspace model…", pick a model and opt
 
 | Session | Result |
 |---|---|
-| New, blank, top-level | Starts on the bound model |
+| New, blank, top-level | Starts on the bound model, adjusted to what the route currently offers |
 | Blank session already open when a binding is saved or cleared | Moves to the newly effective binding. Clearing moves a session that held the cleared binding to the nearest remaining binding, or to the deployment default when none remains |
 | Resumed blank session | Starts on the binding current at resume time, even when it recorded an older model. In an unbound workspace it keeps the model it recorded |
 | Has history, or a subagent or fork | Unchanged |
@@ -49,7 +49,7 @@ Open a workspace's "..." menu, choose "Workspace model…", pick a model and opt
 - A git worktree created outside the workspace directory is not covered.
 - Switching models inside a session does not change the binding.
 - Saving moves the open blank sessions of the workspace and its sub-directories that follow the deployment default or held the old binding. A model picked by hand in a blank session is kept. Clearing moves the sessions that held the cleared binding to the nearest remaining binding, or to the deployment default when none remains.
-- A binding whose model is no longer available is still applied, so the first request in that workspace fails until the binding is changed.
+- A saved binding the route no longer offers is not forced on a new session. A model missing from its provider falls back to the deployment default, and so does a binding whose provider cannot be listed. An effort the model no longer lists is dropped, and so is one whose list cannot be read. The saved file keeps the binding as the owner left it.
 
 ## Storage
 
