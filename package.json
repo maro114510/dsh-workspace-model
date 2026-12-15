@@ -24,7 +24,7 @@
   "packageManager": "pnpm@12.17.0",
   "icon": "./icon.svg",
   "engines": {
-    "dsh": "^0.2.2-rc.1"
+    "dsh": "^0.2.2-rc.1 || 0.3.0-rc.2"
   },
   "exports": {
     ".": "./lib/index.js",
