@@ -40,7 +40,7 @@ async function setup(preset?: string, edit?: (services: Record<string, any>) => 
   return {
     services,
     dataDir,
-    emit: (name: string) => listeners[name]?.({}),
+    emit: (name: string, payload: any = {}) => listeners[name]?.(payload),
     state: (path: string, options: { catalog?: boolean; method?: string } = {}) => {
       const query = new URLSearchParams({ path })
       if (options.catalog === false) query.set('catalog', '0')
@@ -141,6 +141,79 @@ test('sub-directories and worktrees inherit the nearest bound ancestor', async (
   await env.save({ path: A + '/pkg', selection: near })
   assert.deepEqual(await env.create(A + '/pkg/deep'), [near])
   assert.deepEqual(await env.create(A + '/other'), [BOUND])
+})
+
+test('a stored effort the model no longer lists is dropped and the model is kept', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: { provider: 'p2', model: 'm3', reasoningEffort: 'ultra' } } })
+  const env = await setup(preset)
+  assert.deepEqual(await env.create(A), [{ provider: 'p2', model: 'm3' }])
+  assert.equal(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'), preset)
+})
+
+test('a stored model the provider no longer lists falls back to the deployment default', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: { provider: 'p2', model: 'gone' } } })
+  const env = await setup(preset)
+  assert.deepEqual(await env.create(A), [DEFAULT])
+  assert.equal(await readFile(join(env.dataDir, 'bindings.json'), 'utf8'), preset)
+})
+
+test('a stored provider that is no longer registered falls back to the deployment default', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: { provider: 'gone', model: 'm1' } } })
+  const env = await setup(preset)
+  assert.deepEqual(await env.create(A), [DEFAULT])
+})
+
+test('a resumed blank session on a stale model moves to the deployment default', async () => {
+  const stale = { provider: 'p2', model: 'gone', reasoningEffort: 'high' }
+  const env = await setup(JSON.stringify({ version: 1, bindings: { [A]: stale } }))
+  assert.deepEqual(await env.create(A, { current: stale, source: 'resume' }), [DEFAULT])
+})
+
+test('a stored effort is dropped when the model declares no reasoning efforts', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } } })
+  const env = await setup(preset)
+  assert.deepEqual(await env.create(A), [{ provider: 'p1', model: 'm1' }])
+})
+
+test('a stored effort is dropped when the model information cannot be read', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: BOUND } })
+  const env = await setup(preset, (services) => {
+    services.llm.resolveModelInfo = async () => {
+      throw new Error('down')
+    }
+  })
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    assert.deepEqual(await env.create(A), [{ provider: 'p2', model: 'm3' }])
+  } finally {
+    warn.mock.restore()
+  }
+})
+
+test('a stored binding is not applied when its provider cannot be listed', async () => {
+  const preset = JSON.stringify({ version: 1, bindings: { [A]: BOUND } })
+  const env = await setup(preset, (services) => {
+    services.llm.listModels = async () => {
+      throw new Error('down')
+    }
+  })
+  const warn = mock.method(console, 'warn', () => {})
+  try {
+    assert.deepEqual(await env.create(A), [DEFAULT])
+  } finally {
+    warn.mock.restore()
+  }
+})
+
+test('a model-list update makes the next session validate against the new list', async () => {
+  let models = [{ id: 'm3', name: 'M3' }]
+  const env = await setup(JSON.stringify({ version: 1, bindings: { [A]: { provider: 'p2', model: 'm3' } } }), (services) => {
+    services.llm.listModels = async () => models
+  })
+  assert.deepEqual(await env.create(A), [{ provider: 'p2', model: 'm3' }])
+  models = []
+  await env.emit('llm/models-updated', 'p2')
+  assert.deepEqual(await env.create(A), [DEFAULT])
 })
 
 test('a saved binding is persisted, reported by state, and reloaded by a new instance', async () => {
