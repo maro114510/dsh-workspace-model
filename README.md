@@ -25,7 +25,7 @@ From a local checkout, pass its absolute path instead. Reload the Web GUI once a
 
 ## Supported DSH versions
 
-The manifest admits only releases the plugin was run on: the 0.2.2 line from 0.2.2-rc.1, and 0.3.0-rc.2. Any other release, including 0.2.3 alphas, is refused at install time.
+The manifest admits only releases the plugin was run on: the 0.2.2 line from 0.2.2-rc.1, 0.3.0-rc.2, and 0.3.0-rc.4. Any other release, including 0.2.3 alphas, is refused at install time.
 
 ## Update
 
