@@ -25,7 +25,7 @@ From a local checkout, pass its absolute path instead. Reload the Web GUI once a
 
 ## Supported DSH versions
 
-Every release from 0.2.2-rc.1 on, including ones published after this plugin. A daily workflow checks on the release npm tags `latest` that a saved binding still decides the model of a new session, so a newer or prerelease DSH can run the plugin before it was checked there.
+Every release from 0.2.2-rc.1 on, including ones published after this plugin. A daily workflow checks on the release npm tags `latest` that a saved binding still decides the model of a new session, so a newer or prerelease DSH can run the plugin before it was checked there. The workflow does not open the "Workspace model…" dialog in a browser.
 
 ## Update
 
