@@ -25,7 +25,7 @@ From a local checkout, pass its absolute path instead. Reload the Web GUI once a
 
 ## Supported DSH versions
 
-The manifest admits only releases the plugin was run on: the 0.2.2 line from 0.2.2-rc.1, 0.3.0-rc.2, and 0.3.0-rc.4. Any other release, including 0.2.3 alphas, is refused at install time.
+Every release from 0.2.2-rc.1 on, including ones published after this plugin. A daily workflow checks on the release npm tags `latest` that a saved binding still decides the model of a new session, so a newer or prerelease DSH can run the plugin before it was checked there.
 
 ## Update
 
@@ -66,7 +66,7 @@ pnpm install --frozen-lockfile
 pnpm test
 ```
 
-`pnpm test` compiles `src/` to `lib/` and runs the tests against a fake host and jsdom. `lib/` is committed because `dsh plugin add github:…` installs the repository as is. It needs Node.js 22.22.2 or later, 24.15.0 or later, or 26.
+`pnpm test` compiles `src/` to `lib/` and runs the tests against a fake host and jsdom. `pnpm test:dsh` starts the `latest` DSH release in a temporary home, with a fake model provider, and checks the plugin on it. Set `E2E_DSH_RELEASE` to check another release. It needs network access and a Node.js version that release supports. `lib/` is committed because `dsh plugin add github:…` installs the repository as is. `pnpm test` needs Node.js 22.22.2 or later, 24.15.0 or later, or 26.
 
 ## License
 
