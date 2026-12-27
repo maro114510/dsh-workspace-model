@@ -41,6 +41,7 @@
   "scripts": {
     "build": "tsc",
     "test": "tsc && node --test --test-force-exit --test-timeout=30000 \"test/*.test.ts\"",
+    "test:dsh": "tsc && node --test --test-force-exit --test-timeout=120000 e2e/host.test.ts",
     "prepublishOnly": "tsc"
   },
   "dsh": {
